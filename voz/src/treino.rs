@@ -16,7 +16,7 @@ use crate::base::{Base, PARTES};
 use crate::detector::{Detector, Escala, Escolha, PASSOS_PARA_ESCOLHER, Palpite};
 use crate::paralelo;
 use crate::rede::{Aula, Exemplo, Plano, Rede};
-use crate::som::{self, Ambiente};
+use crate::som::{self, Ambiente, Eco};
 
 pub const GRAVACOES_DA_PALAVRA: usize = 6;
 pub const GRAVACOES_POR_COMANDO: usize = 3;
@@ -38,6 +38,8 @@ const RODIZIOS: usize = 4;
 const CONVERSA: f32 = 10.0;
 /// Depois de acordar, o detector fica 2 s sem acordar de novo.
 const DESCANSO: usize = 25;
+/// Som de fundo de cada cena, em amostras.
+const FUNDO: usize = 4 * TAXA;
 const PASSOS_POR_HORA: f32 = 3600.0 * TAXA as f32 / BLOCO as f32;
 
 /// Avisa a etapa e quanto dela já foi feito, de 0 a 1.
@@ -148,7 +150,8 @@ impl Estudio<'_> {
         }
     }
 
-    /// Uma variação para o treino: ritmo, fundo, eco e volume sorteados.
+    /// Uma variação para o treino: ritmo, fundo, eco e volume sorteados. O fundo vai do silêncio à TV tão alta quanto
+    /// a voz.
     fn variar(&self, antes: Option<&[f32]>, fala: &[f32], sorte: &mut Rng) -> Trecho {
         let entre = |de: f32, ate: f32, sorte: &mut Rng| de + (ate - de) * sorte.f32();
         let ritmo = f64::from(entre(0.93, 1.07, sorte));
@@ -159,14 +162,16 @@ impl Estudio<'_> {
         let conversa = &self.material.base.fundo[..self.fundo_de_teste()];
         let fundo = match sorte.f32() {
             ..0.2 => None,
-            ..0.44 => Some(som::ruido(4 * TAXA, sorte)),
+            ..0.44 => Some(som::ruido(FUNDO, sorte)),
+            ..0.64 => Some(som::musica(FUNDO, sorte)),
+            ..0.83 => Some(com_musica(pedaco(conversa, sorte), sorte)),
             _ => Some(pedaco(conversa, sorte).to_vec()),
         };
         let ambiente = Ambiente {
             fundo: fundo
                 .as_deref()
-                .map(|fundo| (fundo, entre(2.0, 30.0, sorte))),
-            eco: (sorte.f32() > 0.4).then(|| entre(0.15, 0.6, sorte)),
+                .map(|fundo| (fundo, entre(0.0, 30.0, sorte))),
+            eco: (sorte.f32() < 0.8).then(|| Eco::sorteado(sorte)),
             volume: entre(-42.0, -16.0, sorte),
         };
         self.preparar(antes.as_deref(), &fala, &ambiente, sorte)
@@ -183,7 +188,7 @@ impl Estudio<'_> {
         let conversa = &self.material.base.fundo[self.fundo_de_teste()..];
         let ambiente = Ambiente {
             fundo: com_conversa.then(|| (pedaco(conversa, sorte), CONVERSA)),
-            eco: Some(0.2 + 0.3 * sorte.f32()),
+            eco: Some(Eco::sorteado(sorte)),
             volume: -42.0 + 26.0 * sorte.f32(),
         };
         self.preparar(antes, fala, &ambiente, sorte)
@@ -237,9 +242,20 @@ impl Estudio<'_> {
 }
 
 fn pedaco<'a>(som: &'a [f32], sorte: &mut Rng) -> &'a [f32] {
-    let tamanho = (4 * TAXA).min(som.len());
+    let tamanho = FUNDO.min(som.len());
     let comeco = sorte.usize(..=som.len() - tamanho);
     &som[comeco..comeco + tamanho]
+}
+
+/// A TV costuma tocar música embaixo da fala.
+fn com_musica(fala: &[f32], sorte: &mut Rng) -> Vec<f32> {
+    let mut som = fala.to_vec();
+    som::padronizar(&mut som);
+    let forca = 0.3 + 0.7 * sorte.f32();
+    som.iter_mut()
+        .zip(som::musica(fala.len(), sorte))
+        .for_each(|(amostra, musica)| *amostra += forca * musica);
+    som
 }
 
 /// A janela cobre a frase mais longa, com folga.

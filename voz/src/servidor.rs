@@ -853,7 +853,7 @@ mod testes {
         assert!(
             treino["erro"]
                 .as_str()
-                .is_some_and(|erro| erro.contains("base.bin")),
+                .is_some_and(|erro| erro.contains("base-2.bin")),
             "{treino}"
         );
     }

@@ -1,6 +1,7 @@
 //! Mede, recorta e modifica som. As amostras ficam na escala de 16 bits, como saem do microfone.
 
 use std::error::Error;
+use std::f32::consts::TAU;
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -184,11 +185,113 @@ pub fn ruido(tamanho: usize, sorte: &mut Rng) -> Vec<f32> {
     som
 }
 
-/// Eco de uma sala em que o som leva `duracao` segundos para sumir. O resultado é mais longo do que a entrada.
-pub fn eco(som: &[f32], duracao: f32, sorte: &mut Rng) -> Vec<f32> {
-    const REFLEXOS_POR_SEGUNDO: f32 = 1200.0;
-    const FORCA: f32 = 0.35;
+/// Uma música inventada, com acordes, baixo, melodia e batida sorteados. Imita a trilha da TV.
+pub fn musica(tamanho: usize, sorte: &mut Rng) -> Vec<f32> {
+    /// Distância de cada nota da escala até a primeira, em meios-tons.
+    const ESCALA: [f32; 8] = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0, 12.0];
+    const RAIZES: [f32; 4] = [0.0, 5.0, 7.0, 9.0];
 
+    let segundos = |segundos: f32| segundos * TAXA as f32;
+    let meia_batida = segundos(30.0 / (70.0 + 80.0 * sorte.f32())) as usize;
+    let [tem_acordes, tem_melodia, tem_ritmo] = [0.85, 0.7, 0.7].map(|chance| sorte.f32() < chance);
+    let grave = 55.0 * 2f32.powf(sorte.f32());
+    let abafado = 0.5 + 1.2 * sorte.f32();
+    let dura = segundos(0.15 + 0.8 * sorte.f32());
+
+    let mut som = vec![0.0; tamanho];
+    let mut raiz = 0.0;
+    for (vez, comeco) in (sorte.usize(..2 * meia_batida)..tamanho)
+        .step_by(meia_batida)
+        .enumerate()
+    {
+        let daqui = &mut som[comeco..];
+        let mut tocar = |oitava: f32, meios_tons: f32, forca: f32, dura: f32| {
+            let tom = grave * 2f32.powf(oitava + meios_tons / 12.0);
+            nota(daqui, tom, abafado, forca, dura);
+        };
+        if vez % 8 == 0 {
+            raiz = RAIZES[sorte.usize(..RAIZES.len())];
+        }
+        if vez % 4 == 0 && tem_acordes {
+            for intervalo in [0.0, 4.0, 7.0] {
+                tocar(2.0, raiz + intervalo, 0.5, 2.0 * dura);
+            }
+        }
+        if vez % 2 == 0 {
+            tocar(0.0, raiz, 0.8, dura);
+        }
+        if tem_melodia && sorte.f32() < 0.6 {
+            tocar(3.0, ESCALA[sorte.usize(..ESCALA.len())], 0.7, 0.6 * dura);
+        }
+        if tem_ritmo {
+            let (forca, dura) = if vez % 4 == 2 {
+                (0.9, 0.06)
+            } else {
+                (0.35, 0.02)
+            };
+            batida(daqui, forca, segundos(dura), sorte);
+        }
+    }
+    padronizar(&mut som);
+    som
+}
+
+/// Soma ao som uma nota com até oito harmônicos, que cai a um terço da força em `dura` amostras.
+fn nota(som: &mut [f32], tom: f32, abafado: f32, forca: f32, dura: f32) {
+    const SUBIDA: f32 = 80.0;
+    let queda = (-1.0 / dura).exp();
+    for harmonico in (1..=8).map(|vez| vez as f32) {
+        let frequencia = tom * harmonico;
+        if frequencia > 7000.0 {
+            break;
+        }
+        // Girar um ponto em volta do centro dá a mesma onda do seno, com muito menos conta.
+        let (seno, cosseno) = (TAU * frequencia / TAXA as f32).sin_cos();
+        let (mut x, mut y) = (0.0, forca / harmonico.powf(abafado));
+        for (i, amostra) in som.iter_mut().take((4.0 * dura) as usize).enumerate() {
+            (x, y) = (
+                (x * cosseno + y * seno) * queda,
+                (y * cosseno - x * seno) * queda,
+            );
+            *amostra += x * (i as f32 / SUBIDA).min(1.0);
+        }
+    }
+}
+
+/// Soma ao som uma batida de percussão: um chiado curto.
+fn batida(som: &mut [f32], forca: f32, dura: f32, sorte: &mut Rng) {
+    let mut anterior = 0.0;
+    for (i, amostra) in som.iter_mut().take((5.0 * dura) as usize).enumerate() {
+        let branco = sorte.f32() * 2.0 - 1.0;
+        *amostra += forca * (branco - 0.7 * anterior) * (-(i as f32) / dura).exp();
+        anterior = branco;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Eco {
+    /// Segundos que o som leva para sumir.
+    pub duracao: f32,
+    /// Quantos decibéis o eco fica acima da voz que chega direto. Perto do microfone é negativo. Do outro lado da
+    /// sala, o eco passa a voz.
+    pub forca: f32,
+}
+
+impl Eco {
+    /// De quem fala ao lado do celular até quem está no sofá.
+    pub fn sorteado(sorte: &mut Rng) -> Self {
+        Self {
+            duracao: 0.15 + 0.45 * sorte.f32(),
+            forca: -12.0 + 22.0 * sorte.f32(),
+        }
+    }
+}
+
+/// Som com o eco de uma sala, no mesmo volume de antes. O resultado é mais longo do que a entrada.
+pub fn ecoar(som: &[f32], eco: Eco, sorte: &mut Rng) -> Vec<f32> {
+    const REFLEXOS_POR_SEGUNDO: f32 = 1200.0;
+
+    let duracao = eco.duracao;
     let reflexos: Vec<(usize, f32)> = (0..(duracao * REFLEXOS_POR_SEGUNDO) as usize)
         .map(|_| {
             let quando = sorte.f32().max(0.005);
@@ -206,10 +309,12 @@ pub fn eco(som: &[f32], duracao: f32, sorte: &mut Rng) -> Vec<f32> {
         .sqrt()
         .max(f32::EPSILON);
 
-    let mut saida = som.to_vec();
+    // Juntos, a voz direta e o eco somam a mesma energia da voz sozinha.
+    let direta = 1.0 / (1.0 + vezes(2.0 * eco.forca)).sqrt();
+    let mut saida: Vec<f32> = som.iter().map(|amostra| direta * amostra).collect();
     saida.resize(som.len() + (duracao * TAXA as f32) as usize / 2, 0.0);
     for (atraso, forca) in reflexos {
-        let forca = forca * FORCA / total;
+        let forca = direta * vezes(eco.forca) * forca / total;
         for (destino, amostra) in saida.iter_mut().skip(atraso).zip(som) {
             *destino += forca * amostra;
         }
@@ -221,7 +326,7 @@ pub fn eco(som: &[f32], duracao: f32, sorte: &mut Rng) -> Vec<f32> {
 pub struct Ambiente<'a> {
     /// Som de fundo e quantos decibéis a voz está acima dele.
     pub fundo: Option<(&'a [f32], f32)>,
-    pub eco: Option<f32>,
+    pub eco: Option<Eco>,
     pub volume: f32,
 }
 
@@ -240,7 +345,7 @@ pub fn encenar(
     sorte: &mut Rng,
 ) -> Cena {
     let com_eco = match ambiente.eco {
-        Some(duracao) => &eco(fala, duracao, sorte),
+        Some(eco) => &ecoar(fala, eco, sorte),
         None => fala,
     };
     let fim = antes + fala.len();
@@ -332,6 +437,37 @@ mod testes {
     }
 
     #[test]
+    fn o_eco_alonga_o_som_sem_mudar_a_energia() {
+        let sorte = &mut Rng::with_seed(4);
+        let fala = ruido(SEGUNDO, sorte);
+        let energia = |som: &[f32]| som.iter().map(|a| a * a).sum::<f32>();
+        for forca in [-12.0, 0.0, 10.0] {
+            let eco = Eco {
+                duracao: 0.5,
+                forca,
+            };
+            let com_eco = ecoar(&fala, eco, sorte);
+            assert_eq!(com_eco.len(), SEGUNDO + SEGUNDO / 4);
+            let mudou = energia(&com_eco) / energia(&fala);
+            assert!((0.7..1.4).contains(&mudou), "{forca} dB: {mudou}");
+        }
+    }
+
+    #[test]
+    fn cada_musica_e_diferente_e_nao_para_no_meio() {
+        let musicas: Vec<Vec<f32>> = (0..20)
+            .map(|semente| musica(4 * SEGUNDO, &mut Rng::with_seed(semente)))
+            .collect();
+        for musica in &musicas {
+            assert_eq!(musica.len(), 4 * SEGUNDO);
+            assert!((intensidade(musica) - 1.0).abs() < 1e-3);
+            let trechos = musica[2 * SEGUNDO..].chunks(SEGUNDO);
+            assert!(trechos.map(intensidade).all(|forca| forca > 0.05));
+        }
+        assert!(musicas.windows(2).all(|par| par[0] != par[1]));
+    }
+
+    #[test]
     fn encena_a_fala_com_o_fundo_na_distancia_pedida() {
         let sorte = &mut Rng::with_seed(7);
         let mut fala: Vec<f32> = (0..SEGUNDO).map(|i| (i as f32 * 0.3).sin()).collect();
@@ -339,7 +475,10 @@ mod testes {
         let fundo = ruido(SEGUNDO, sorte);
         let ambiente = Ambiente {
             fundo: Some((&fundo, 10.0)),
-            eco: Some(0.4),
+            eco: Some(Eco {
+                duracao: 0.4,
+                forca: 6.0,
+            }),
             volume: -30.0,
         };
 

@@ -14,7 +14,7 @@ use miniserver_voz::atributos::{BLOCO, Extrator, Modelos, Passo, TAXA};
 use miniserver_voz::base::Base;
 use miniserver_voz::detector::{Assistente, Detector, Percepcao};
 use miniserver_voz::paralelo;
-use miniserver_voz::som::{self, Ambiente};
+use miniserver_voz::som::{self, Ambiente, Eco};
 use miniserver_voz::treino::{self, Comando, Material};
 
 type Resultado<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -165,7 +165,7 @@ impl Sala<'_> {
         let comeco = sorte.usize(..self.fundo.len() - 7 * TAXA);
         let ambiente = Ambiente {
             fundo: relacao.map(|relacao| (&self.fundo[comeco..], relacao)),
-            eco: Some(0.2 + 0.3 * sorte.f32()),
+            eco: Some(Eco::sorteado(sorte)),
             volume: -42.0 + 26.0 * sorte.f32(),
         };
         let mut cena = som::encenar(
