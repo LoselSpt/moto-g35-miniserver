@@ -35,14 +35,15 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 
 ## Arquitetura
 
-**Acesso.** Dois caminhos levam ao mesmo Ubuntu, e o túnel para fora de casa é opcional:
+**Acesso.** A caixa é o celular. Dois caminhos levam ao mesmo Ubuntu, e o túnel para fora de casa é opcional:
 
 ```mermaid
-flowchart LR
-    NET["Navegador<br/>fora de casa"]
-    LAN["PC na<br/>rede local"]
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+flowchart TB
+    NET["Navegador fora de casa"]
+    LAN["PC na rede local"]
 
-    subgraph CEL["Moto G35 5G, Android 15 sem root"]
+    subgraph CEL[" "]
         CF["cloudflared<br/>túnel opcional"]
         TTYD["ttyd, o Web Shell<br/>porta 7681"]
         SSHD["sshd<br/>porta 8022"]
@@ -57,20 +58,21 @@ flowchart LR
     SSHD --> UBU
 ```
 
-**Vigilância.** Cada script escuro vigia o seguinte e o religa quando ele cai:
+**Vigilância.** Cada script vigia o seguinte e o religa quando ele cai:
 
 ```mermaid
-flowchart LR
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+flowchart TB
     TASK["autoreligar.ps1<br/>PC, a cada 1 h"]
-    START["start-guard.sh<br/>celular, no boot<br/>e a cada 15 min"]
-    GUARD["moto-guard.sh<br/>usuário shell,<br/>a cada 15 s"]
-    WD["server-watchdog.sh<br/>usuário do Termux,<br/>a cada 30 s"]
-    SRV["sshd, ttyd<br/>e cloudflared"]
+    START["start-guard.sh<br/>celular, no boot e a cada 15 min"]
+    GUARD["moto-guard.sh<br/>usuário shell, a cada 15 s"]
+    WD["server-watchdog.sh<br/>usuário do Termux, a cada 30 s"]
+    SRV["sshd, ttyd e cloudflared"]
 
     TASK -->|ADB| GUARD
-    START -->|"Shizuku ou<br/>ADB local"| GUARD
+    START -->|Shizuku ou ADB local| GUARD
     GUARD -->|run-as| WD
-    WD -->|"sobe o que caiu"| SRV
+    WD -->|sobe o que caiu| SRV
 
     classDef vigia fill:#10474C,stroke:#63B3ED,color:#ffffff
     class TASK,START,GUARD,WD vigia
@@ -125,6 +127,7 @@ São quatro níveis, e cada um cobre a falha do anterior:
 4. **PC, a cada 1 h:** a tarefa agendada testa a porta 8022 e, se ela não responder, reinstala e inicia o guardião por ADB.
 
 ```mermaid
+%%{init: {"sequence": {"mirrorActors": false}}}%%
 sequenceDiagram
     participant L as Limpador<br/>da Unisoc
     participant T as App Termux
