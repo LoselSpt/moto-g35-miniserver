@@ -6,6 +6,7 @@
 ![Ubuntu 26.04 LTS](https://img.shields.io/badge/Ubuntu-26.04_LTS_ARM64-E95420?logo=ubuntu&logoColor=white)
 ![Bash](https://img.shields.io/badge/Bash-Termux-4EAA25?logo=gnubash&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
+![Spring Boot 3](https://img.shields.io/badge/Spring_Boot-3_com_Java_17-6DB33F?logo=springboot&logoColor=white)
 ![Tailscale](https://img.shields.io/badge/Tailscale-acesso_externo-242424?logo=tailscale&logoColor=white)
 ![Sem root](https://img.shields.io/badge/root-não_precisa-10474C)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
@@ -26,9 +27,10 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | :--- | :--- |
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
+| API de saúde em Java 17 e Spring Boot 3 | Em operação |
 | Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
-| APIs, bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
+| Bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
 
 > **Nota de privacidade:** esta é a versão pública do projeto. IPs, usuários, caminhos pessoais, nomes de chaves, endereço do túnel e identificadores do aparelho foram removidos. Os scripts leem esses valores de `config/miniserver.env`, que fica fora do Git.
 
@@ -36,7 +38,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 
 ## Arquitetura
 
-**Acesso.** A caixa é o celular. SSH e Web Shell levam ao mesmo Ubuntu, de casa ou de fora pelo Tailscale. O túnel público é opcional:
+**Acesso.** A caixa é o celular. SSH e Web Shell levam ao mesmo Ubuntu onde roda a API, de casa ou de fora pelo Tailscale. O túnel público é opcional:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -48,6 +50,7 @@ flowchart TB
         CF["cloudflared<br/>túnel opcional"]
         TTYD["ttyd, o Web Shell<br/>porta 7681"]
         SSHD["sshd<br/>porta 8022"]
+        API["API de saúde<br/>porta 8080"]
         UBU["Ubuntu 26.04 em proot<br/>tmux e aplicações"]
     end
 
@@ -55,8 +58,10 @@ flowchart TB
     CF -.-> TTYD
     LAN --> TTYD
     LAN --> SSHD
+    LAN --> API
     TTYD --> UBU
     SSHD --> UBU
+    API --> UBU
 ```
 
 **Vigilância.** Cada script vigia o seguinte e o religa quando ele cai:
@@ -68,7 +73,7 @@ flowchart TB
     START["start-guard.sh<br/>celular, no boot e a cada 15 min"]
     GUARD["moto-guard.sh<br/>usuário shell, a cada 15 s"]
     WD["server-watchdog.sh<br/>usuário do Termux, a cada 30 s"]
-    SRV["sshd, ttyd e cloudflared"]
+    SRV["sshd, ttyd, cloudflared<br/>e API de saúde"]
 
     TASK -->|ADB| GUARD
     START -->|Shizuku ou ADB local| GUARD
@@ -85,7 +90,7 @@ Cada camada roda com uma identidade diferente, e é isso que define quem consegu
 | :--- | :--- | :--- |
 | **Android 15** | `shell` (uid 2000) | Roda o guardião. Pode desfazer restrições do sistema e iniciar processos como Termux por `run-as`. |
 | **Termux** | usuário do app | Roda o watchdog, `sshd`, `ttyd` e `cloudflared`. |
-| **Ubuntu (proot)** | usuário comum | Onde ficam as aplicações, dentro de uma sessão `tmux` que sobrevive a quedas de conexão. |
+| **Ubuntu (proot)** | usuário comum | Onde ficam as aplicações: a API, mantida pelo watchdog, e o que for aberto na sessão `tmux`, que sobrevive a quedas de conexão. |
 | **PC com Windows** | usuário local | Acessa o servidor e o religa por ADB quando ele não volta sozinho. |
 
 ### Por que os serviços sobrevivem
@@ -103,7 +108,8 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 | :--- | :--- | :--- |
 | **SSH** | 8022 | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
 | **Web Shell** | 7681 | Terminal pelo navegador, com usuário e senha. |
-| **Tailscale** | 8022 e 7681 | SSH e Web Shell fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
+| **API de saúde** | 8080 | `GET /saude` devolve bateria, temperatura e memória em JSON. Veja [`docs/api-saude.md`](docs/api-saude.md). |
+| **Tailscale** | 8022, 7681 e 8080 | SSH, Web Shell e API fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
 | **Túnel Cloudflare** | nenhuma no roteador | Web Shell em qualquer navegador, por HTTPS. Alternativa ao Tailscale, desligada por padrão. |
 | **scrcpy** | 5555 | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
 
@@ -115,7 +121,7 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 | **Memória** | 4 GB de RAM (3,3 GiB visíveis ao Linux) e 2,5 GiB de swap |
 | **Armazenamento** | 128 GB UFS, com cerca de 96 GB livres |
 | **Kernel** | Linux 5.15 do Android, compartilhado com o Ubuntu |
-| **Energia** | Bateria de 5.000 mAh, que faz o papel de nobreak |
+| **Energia** | Bateria de 5.000 mAh, que faz o papel de nobreak, com a proteção de carga em 80% ligada |
 
 ---
 
@@ -123,7 +129,7 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 
 São quatro níveis, e cada um cobre a falha do anterior:
 
-1. **Watchdog, a cada 30 s:** sobe de novo o `sshd`, o `ttyd` ou o `cloudflared` quando um deles cai.
+1. **Watchdog, a cada 30 s:** sobe de novo o `sshd`, o `ttyd`, a API ou o `cloudflared` quando um deles cai.
 2. **Guardião, a cada 15 s:** religa o watchdog, desfaz a restrição de segundo plano e recria o serviço do Termux.
 3. **O próprio celular, no boot e a cada 15 min:** o `start-guard.sh` religa o guardião pelo Shizuku ou, se ele não estiver ativo, pelo ADB local.
 4. **PC, a cada 1 h:** a tarefa agendada testa a porta 8022 e, se ela não responder, reinstala e inicia o guardião por ADB.
@@ -163,9 +169,11 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | `am force-stop com.termux` | Sem queda |
 | Derrubar guardião e serviços, depois rodar `religar-moto-server.ps1` | Servidor de volta |
 | Reiniciar o celular sem cabo | Não voltou em 7 min; foi religado manualmente |
+| Matar a API com `kill -9` | De volta em 11 s |
+| Sensor de bateria travado, simulado no aparelho | A API respondeu com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
 
-Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados.
+Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados, menos o `publicar-api.ps1`, que foi usado de verdade.
 
 ---
 
@@ -200,13 +208,14 @@ As pastas seguem o lugar onde cada script roda:
 moto-g35-miniserver/
 ├── android/
 │   └── moto-guard.sh               # Guardião, em /data/local/tmp
+├── api/                            # API de saúde, em Java 17 e Spring Boot 3
 ├── termux/                         # Vai para ~/ no Termux
 │   ├── boot/                       # Vai para ~/.termux/boot/
 │   │   ├── start-guard.sh          # Religa o guardião por Shizuku ou ADB local
 │   │   └── start-server.sh         # Sobe o watchdog no boot
 │   ├── guard-job.sh                # Chamado pelo agendador do Android
 │   ├── guard-start.sh              # Inicia o watchdog fora do app
-│   ├── server-watchdog.sh          # Mantém sshd, ttyd e cloudflared no ar
+│   ├── server-watchdog.sh          # Mantém sshd, ttyd, API e cloudflared no ar
 │   ├── start-remote-shells.sh      # Inicia o watchdog, se estiver parado
 │   ├── status-remote.sh            # Mostra o estado dos serviços
 │   └── ubuntu.sh                   # Atalho para entrar no Ubuntu
@@ -216,12 +225,14 @@ moto-g35-miniserver/
 │   ├── parear-guardiao.ps1         # Pareia o celular com ele mesmo
 │   ├── conectar-moto-server.ps1    # SSH pelo cabo USB ou pelo Wi-Fi
 │   ├── gerenciar-shell-remoto.ps1  # Estado, reinício e senha do Web Shell
+│   ├── publicar-api.ps1            # Compila, testa e publica a API no celular
 │   └── config.ps1                  # Lê config/miniserver.env
 ├── config/
 │   ├── miniserver.env.example      # Única fonte de configuração
 │   └── ssh_config.example          # Atalhos "moto" e "moto-host"
 └── docs/
     ├── instalacao.md
+    ├── api-saude.md
     ├── diagnostico.md
     └── controle-total-lan.md
 ```
@@ -259,7 +270,7 @@ Copy-Item config\miniserver.env.example config\miniserver.env   # preencha com o
 
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API_JAR)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ```
 
@@ -278,6 +289,8 @@ powershell -ExecutionPolicy Bypass -File pc\religar-moto-server.ps1
 | Entrar no Ubuntu | `ssh moto` |
 | Entrar no Termux | `ssh moto-host` |
 | Ver o estado dos serviços | `pc\gerenciar-shell-remoto.ps1` |
+| Ver bateria, temperatura e memória | `curl.exe http://192.0.2.10:8080/saude`, com o IP do celular |
+| Publicar uma versão nova da API | `pc\publicar-api.ps1` |
 | Reiniciar Web Shell e túnel | `pc\gerenciar-shell-remoto.ps1 -Reiniciar` |
 | Trocar a senha do Web Shell | `pc\gerenciar-shell-remoto.ps1 -NovaSenha` |
 | Religar tudo após um reinício | `pc\religar-moto-server.ps1` |
@@ -290,7 +303,8 @@ O comando de estado mostra, por exemplo:
 OK: sshd (PID 8894)
 OK: ttyd (PID 8897)
 OFF: cloudflared
-OK: server-watchdog.sh (PID 8868)
+OK: API de saude (PID 23407)
+OK: server-watchdog.sh (PID 23071)
 ```
 
 ---
@@ -313,6 +327,7 @@ OK: server-watchdog.sh (PID 8868)
 - **SSH por chave.** O guia de instalação desativa o login por senha depois que a chave é validada.
 - **Senha do Web Shell só no celular.** Ela fica em `~/.ttyd_pass`, com modo 600. Na rede local o Web Shell usa HTTP sem TLS, então prefira o SSH.
 - **Acesso externo por rede privada.** Pelo Tailscale, só os aparelhos da minha conta chegam ao servidor.
+- **API sem senha, só de leitura.** Quem está na rede local ou no Tailscale consegue ver a bateria e a memória. Ela não passa pelo túnel público.
 - **Túnel público desligado por padrão.** Com `MINISERVER_TUNNEL=1`, um terminal fica exposto à internet, protegido apenas por essa senha.
 - **ADB por Wi-Fi só em rede confiável.** A porta 5555 exige uma chave autorizada no aparelho, mas fica visível para a rede.
 - **Termux depurável.** Quem tiver acesso ADB ao aparelho consegue agir como o Termux. É o preço do `run-as`.
@@ -325,8 +340,9 @@ OK: server-watchdog.sh (PID 8868)
 - Depois de um reinício, o retorno automático depende do cabo USB e do PC ligado.
 - Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
 - Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
-- Com o servidor ocioso, sobra cerca de 1,4 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
+- Com a API no ar e o servidor ocioso, sobra cerca de 1,4 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
 - Não há Docker, `systemd` nem portas abaixo de 1024.
+- No Ubuntu, `uptime`, `top` e a carga do sistema mostram valores fixos criados pelo proot. A memória é real.
 - Os testes cobrem minutos, não semanas. A estabilidade de longo prazo ainda não foi medida.
 
 É um servidor para estudo, testes e serviços pessoais. Para produção, um mini PC ou uma VPS resolvem sem esta engenharia toda.
@@ -336,8 +352,8 @@ OK: server-watchdog.sh (PID 8868)
 ## Próximos passos
 
 - [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
-- [ ] Instalar o Java 17 e publicar a primeira API Spring Boot em `Programas/apis`
-- [ ] Registrar bateria, temperatura e memória em `Relatorios/saude`
+- [ ] Guardar o histórico da API de saúde em um banco
+- [ ] Migrar a API para o Spring Boot 4: o suporte gratuito da linha 3.5 terminou em junho de 2026
 - [ ] Medir a estabilidade por semanas
 
 ---
