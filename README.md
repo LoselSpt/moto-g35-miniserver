@@ -180,7 +180,7 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | Matar a API com `kill -9` | De volta em 28 s; o watchdog confere a cada 30 s |
 | Matar a assistente de voz com `kill -9` | De volta em 24 s, com a configuração mantida |
 | Palavra e comando em voz sintética, no aparelho, com microfone e TV de mentira | 24 de 24 entendidos, e a TV recebeu exatamente os pedidos esperados |
-| Testes automatizados da assistente, no PC | 34 de 34 |
+| Testes automatizados da assistente, no PC | 40 de 40 |
 | Aviso de microfone silenciado, simulado, com a tela apagada e com ela acesa | O guardião mostrou o Termux uma vez e deixou a tela como estava |
 | Sensor de bateria travado, simulado no aparelho | A API respondeu em 10 s com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
@@ -362,7 +362,7 @@ OK: server-watchdog.sh (PID 23071)
 - Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
 - Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
 - Com a API e a assistente no ar e o servidor ocioso, sobra cerca de 1,2 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
-- A assistente de voz falha mais com a TV alta: com voz e TV no mesmo volume, acordou em 4 de cada 10 tentativas.
+- A assistente de voz falha mais com a TV alta: com voz e TV no mesmo volume, acorda em 4 a 5 de cada 10 tentativas.
 - Não há Docker, `systemd` nem portas abaixo de 1024.
 - No Ubuntu, `uptime`, `top` e a carga do sistema mostram valores fixos criados pelo proot. A memória é real.
 - Os testes cobrem minutos, não semanas. A estabilidade de longo prazo ainda não foi medida.
