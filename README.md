@@ -6,7 +6,7 @@
 ![Ubuntu 26.04 LTS](https://img.shields.io/badge/Ubuntu-26.04_LTS_ARM64-E95420?logo=ubuntu&logoColor=white)
 ![Bash](https://img.shields.io/badge/Bash-Termux-4EAA25?logo=gnubash&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
-![Cloudflare Tunnel](https://img.shields.io/badge/Cloudflare_Tunnel-opcional-F38020?logo=cloudflare&logoColor=white)
+![Tailscale](https://img.shields.io/badge/Tailscale-acesso_externo-242424?logo=tailscale&logoColor=white)
 ![Sem root](https://img.shields.io/badge/root-não_precisa-10474C)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
 
@@ -26,8 +26,8 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | :--- | :--- |
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
-| Túnel Cloudflare para acesso externo | Opcional, desligado por padrão |
-| Tailscale | Instalado, falta o login |
+| Acesso de fora de casa pelo Tailscale | Em operação |
+| Túnel público da Cloudflare | Opcional, desligado por padrão |
 | APIs, bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
 
 > **Nota de privacidade:** esta é a versão pública do projeto. IPs, usuários, caminhos pessoais, nomes de chaves, endereço do túnel e identificadores do aparelho foram removidos. Os scripts leem esses valores de `config/miniserver.env`, que fica fora do Git.
@@ -36,13 +36,13 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 
 ## Arquitetura
 
-**Acesso.** A caixa é o celular. Dois caminhos levam ao mesmo Ubuntu, e o túnel para fora de casa é opcional:
+**Acesso.** A caixa é o celular. SSH e Web Shell levam ao mesmo Ubuntu, de casa ou de fora pelo Tailscale. O túnel público é opcional:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 flowchart TB
-    NET["Navegador fora de casa"]
-    LAN["PC na rede local"]
+    NET["Qualquer navegador"]
+    LAN["PC em casa<br/>ou pelo Tailscale"]
 
     subgraph CEL[" "]
         CF["cloudflared<br/>túnel opcional"]
@@ -103,7 +103,8 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 | :--- | :--- | :--- |
 | **SSH** | 8022 | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
 | **Web Shell** | 7681 | Terminal pelo navegador, com usuário e senha. |
-| **Túnel Cloudflare** | nenhuma no roteador | Web Shell fora de casa, por HTTPS. Atravessa NAT duplo e CGNAT. |
+| **Tailscale** | 8022 e 7681 | SSH e Web Shell fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
+| **Túnel Cloudflare** | nenhuma no roteador | Web Shell em qualquer navegador, por HTTPS. Alternativa ao Tailscale, desligada por padrão. |
 | **scrcpy** | 5555 | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
 
 ### Hardware
@@ -164,7 +165,7 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | Reiniciar o celular sem cabo | Não voltou em 7 min; foi religado manualmente |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
 
-Os testes no celular usaram os scripts que rodam no aparelho. Na versão publicada, os do guardião são idênticos; o watchdog, o de estado e os do PC passaram a ler a configuração de um arquivo e foram conferidos com comandos simulados.
+Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados.
 
 ---
 
@@ -311,6 +312,7 @@ OK: server-watchdog.sh (PID 8868)
 
 - **SSH por chave.** O guia de instalação desativa o login por senha depois que a chave é validada.
 - **Senha do Web Shell só no celular.** Ela fica em `~/.ttyd_pass`, com modo 600. Na rede local o Web Shell usa HTTP sem TLS, então prefira o SSH.
+- **Acesso externo por rede privada.** Pelo Tailscale, só os aparelhos da minha conta chegam ao servidor.
 - **Túnel público desligado por padrão.** Com `MINISERVER_TUNNEL=1`, um terminal fica exposto à internet, protegido apenas por essa senha.
 - **ADB por Wi-Fi só em rede confiável.** A porta 5555 exige uma chave autorizada no aparelho, mas fica visível para a rede.
 - **Termux depurável.** Quem tiver acesso ADB ao aparelho consegue agir como o Termux. É o preço do `run-as`.
@@ -321,6 +323,7 @@ OK: server-watchdog.sh (PID 8868)
 ## Limitações conhecidas
 
 - Depois de um reinício, o retorno automático depende do cabo USB e do PC ligado.
+- Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
 - Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
 - Com o servidor ocioso, sobra cerca de 1,4 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
 - Não há Docker, `systemd` nem portas abaixo de 1024.
@@ -334,7 +337,6 @@ OK: server-watchdog.sh (PID 8868)
 
 - [ ] Instalar o Java 17 e publicar a primeira API Spring Boot em `Programas/apis`
 - [ ] Registrar bateria, temperatura e memória em `Relatorios/saude`
-- [ ] Concluir o login do Tailscale e dispensar o túnel público
 - [ ] Medir a estabilidade por semanas
 
 ---

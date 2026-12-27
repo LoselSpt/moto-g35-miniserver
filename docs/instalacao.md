@@ -172,7 +172,44 @@ sshd -T | grep -i passwordauthentication   # deve mostrar "no"
 pkill -x sshd                              # o watchdog sobe de novo em até 30 s
 ```
 
-## 11. Conferir
+## 11. Acesso de fora de casa
+
+Com o [Tailscale](https://tailscale.com/download), o celular e o PC ficam em uma rede privada. Nenhuma porta é aberta no roteador, e o Web Shell não fica exposto na internet.
+
+1. Instale o Tailscale no celular e no PC.
+2. No celular, abra o app e toque em **Log in**. Se o aparelho não tiver navegador, a página de login não abre. Pegue o link no log e abra no PC:
+
+   ```powershell
+   adb logcat -d | Select-String 'AuthURL is (https://\S+)' | Select-Object -Last 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }
+   ```
+
+3. No PC, rode `tailscale login` e entre com a mesma conta.
+4. Tire o Tailscale da economia de bateria, como os outros apps:
+
+   ```powershell
+   adb shell dumpsys deviceidle whitelist +com.tailscale.ipn
+   adb shell cmd appops set com.tailscale.ipn RUN_ANY_IN_BACKGROUND allow
+   adb shell am set-standby-bucket com.tailscale.ipn active
+   ```
+
+De qualquer lugar, troque só o endereço pelo nome do celular no Tailscale:
+
+```powershell
+ssh -o HostName=moto-g35-5g moto
+```
+
+### Túnel público (opcional)
+
+Para abrir o Web Shell em um aparelho sem Tailscale, ligue o túnel da Cloudflare, no Termux:
+
+```bash
+sed -i 's/^MINISERVER_TUNNEL=.*/MINISERVER_TUNNEL=1/' ~/miniserver.env
+kill "$(cat ~/.watchdog.pid)"   # o guardião sobe o watchdog de novo, já com o valor novo
+```
+
+O `status-remote.sh` mostra o endereço. Para desligar, volte o valor para `0`, repita o `kill` e rode `pkill -x cloudflared`.
+
+## 12. Conferir
 
 ```powershell
 .\pc\gerenciar-shell-remoto.ps1
