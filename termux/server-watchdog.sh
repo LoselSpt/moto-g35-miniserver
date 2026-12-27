@@ -24,9 +24,8 @@ while true; do
     unset PASS
   fi
 
-  if [ -n "${MINISERVER_USER:-}" ] && [ -n "${MINISERVER_API_JAR:-}" ] && ! pgrep -f '^java .*miniserver-api\.jar' >/dev/null 2>&1; then
-    nohup "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- \
-      java -Xmx96m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -jar "$MINISERVER_API_JAR" \
+  if [ -n "${MINISERVER_USER:-}" ] && [ -n "${MINISERVER_API:-}" ] && ! pgrep -f '^[^ ]*/miniserver-api$' >/dev/null 2>&1; then
+    nohup "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- "$MINISERVER_API" \
       > "$HOME/api.log" 2>&1 </dev/null &
   fi
 
