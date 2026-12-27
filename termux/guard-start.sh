@@ -10,7 +10,7 @@ pid="$(cat "$HOME/.watchdog.pid" 2>/dev/null)"
 if [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q server-watchdog; then
   # Watchdog iniciado pelo app (boot) morre junto com ele: troca por um externo.
   grep -q "uid_$(id -u)/" "/proc/$pid/cgroup" 2>/dev/null || exit 0
-  kill "$pid"; pkill -x 'sshd|ttyd|cloudflared'; pkill -f '^[^ ]*/miniserver-api$'; sleep 1; echo "watchdog do app substituido"
+  kill "$pid"; pkill -x 'sshd|ttyd|cloudflared'; pkill -f '^[^ ]*/miniserver-(api|voz)$'; sleep 1; echo "watchdog do app substituido"
 fi
 setsid nohup "$HOME/server-watchdog.sh" > "$HOME/watchdog.log" 2>&1 < /dev/null &
 echo started
