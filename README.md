@@ -8,6 +8,7 @@
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
 ![Cloudflare Tunnel](https://img.shields.io/badge/Cloudflare_Tunnel-opcional-F38020?logo=cloudflare&logoColor=white)
 ![Sem root](https://img.shields.io/badge/root-não_precisa-10474C)
+[![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
 
 ---
 
@@ -335,6 +336,12 @@ OK: server-watchdog.sh (PID 8868)
 - [ ] Registrar bateria, temperatura e memória em `Relatorios/saude`
 - [ ] Concluir o login do Tailscale e dispensar o túnel público
 - [ ] Medir a estabilidade por semanas
+
+---
+
+## Licença
+
+Distribuído sob a licença [MIT](LICENSE).
 
 ---
 
