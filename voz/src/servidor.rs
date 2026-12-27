@@ -2,14 +2,17 @@
 //!
 //! O servidor nunca devolve som: quem abrir a página não consegue escutar a casa por ela.
 
+use std::env;
 use std::error::Error;
 use std::fmt::Display;
+use std::mem;
 use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::uri::Authority;
@@ -22,20 +25,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use crate::atributos::Modelos;
 use crate::base::{self, Base};
-use crate::dados::{Comando, Config, Grupo, Modelo, Pasta, Qual, codigo};
+use crate::dados::{Comando, Config, Grupo, Modelo, Musica, Pasta, Qual, codigo};
 use crate::detector::Detector;
-use crate::escuta::{Fim, Gravacao, Painel, Pedido, trancar};
+use crate::escriba::Escriba;
+use crate::escuta::{Aviso, Fim, Gravacao, Painel, Pedido, trancar};
+use crate::intencao::{self, Intencao};
 use crate::treino::{self, GRAVACOES_DA_PALAVRA, GRAVACOES_POR_COMANDO, Material, Relatorio};
-use crate::tv::{self, Acao, Tv};
+use crate::tv::{self, Acao, App, Link, Tecla, Tv};
 
 const CABECALHO: HeaderName = HeaderName::from_static("x-miniserver-voz");
 const MAIOR_RIGOR: f32 = 3.0;
 /// Mais do que isso só deixaria o treino lento.
 const MAXIMO_DE_SALA: f32 = 240.0;
 const MAXIMO_DE_COMANDOS: usize = 40;
+const MAXIMO_DE_MUSICAS: usize = 200;
+/// Se a TV demorar mais do que isso para dizer se está com som, a pessoa já está falando.
+const PARA_CALAR: Duration = Duration::from_secs(1);
 
 type Resultado<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -113,9 +122,38 @@ impl Central {
             }
         }
         let config = trancar(&central.config).clone();
-        central.pedir(Pedido::Rigor(config.rigor));
+        central.ajustar(&config);
         central.pedir(Pedido::Escutar(config.escuta));
         Ok(Arc::new(central))
+    }
+
+    fn ajustar(&self, config: &Config) {
+        self.pedir(Pedido::Rigor(config.rigor));
+        let na_hora = config
+            .comandos
+            .iter()
+            .filter(|comando| comando.acao.tem_pressa())
+            .map(|comando| comando.id.clone())
+            .collect();
+        let livres = config.livres && self.sabe_transcrever();
+        self.pedir(Pedido::AceitarLivres(livres.then_some(na_hora)));
+    }
+
+    fn modelo_de_fala(&self) -> PathBuf {
+        self.recursos.join("fala")
+    }
+
+    /// O modelo que escreve a fala é opcional: sem ele, valem só os comandos gravados.
+    fn sabe_transcrever(&self) -> bool {
+        self.modelo_de_fala().is_dir()
+    }
+
+    fn chamar_escriba(&self) -> Result<Escriba, String> {
+        if !trancar(&self.config).livres || !self.sabe_transcrever() {
+            return Err("os pedidos livres estão desligados".into());
+        }
+        let programa = env::current_exe().map_err(|erro| erro.to_string())?;
+        Escriba::chamar(&programa, &self.modelo_de_fala())
     }
 
     /// A escuta vive tanto quanto o servidor. Se ela tiver falhado, o painel já mostra o problema.
@@ -132,16 +170,18 @@ impl Central {
         trancar(&self.relatorios)[qual as usize] = Some(modelo.relatorio);
     }
 
+    /// Muda, salva e conta à escuta.
     fn mudar_config(
         &self,
         mudanca: impl FnOnce(&mut Config) -> Result<(), Falha>,
-    ) -> Result<Config, Falha> {
+    ) -> Result<(), Falha> {
         let mut config = trancar(&self.config);
         let mut nova = config.clone();
         mudanca(&mut nova)?;
         self.pasta.salvar_config(&nova).map_err(Falha::interna)?;
-        *config = nova.clone();
-        Ok(nova)
+        self.ajustar(&nova);
+        *config = nova;
+        Ok(())
     }
 
     fn treinar(self: &Arc<Self>, qual: Qual) -> Result<(), Falha> {
@@ -258,23 +298,149 @@ impl Central {
     }
 }
 
-/// Executa na TV os comandos que a escuta reconhece.
-pub async fn obedecer(central: Arc<Central>, mut comandos: UnboundedReceiver<(u64, String)>) {
-    while let Some((evento, id)) = comandos.recv().await {
-        let acao = trancar(&central.config)
-            .comandos
-            .iter()
-            .find(|comando| comando.id == id)
-            .map(|c| c.acao.clone());
-        let resultado = match acao {
-            Some(acao) => central.na_tv(&acao).await,
-            None => Err("este comando foi removido; treine de novo".into()),
+/// Atende o que a escuta avisa: prepara a sala para ouvir melhor, entende o pedido e faz.
+pub async fn atender(central: Arc<Central>, mut avisos: UnboundedReceiver<Aviso>) {
+    let mut escriba = None;
+    let mut calada = false;
+    while let Some(aviso) = avisos.recv().await {
+        let (evento, intencao) = match aviso {
+            Aviso::Acordou => {
+                escriba = Some(central.chamar_escriba());
+                calada = central.calar_tv().await;
+                continue;
+            }
+            Aviso::Nada => {
+                escriba = None;
+                central.devolver_som(mem::take(&mut calada)).await;
+                continue;
+            }
+            Aviso::Comando { evento, id } => (evento, Ok(Intencao::Comando(id))),
+            Aviso::Pedido {
+                evento,
+                som,
+                palpite,
+            } => {
+                let texto = match escriba.take() {
+                    Some(Ok(escriba)) => escriba.escrever(&som).await,
+                    Some(Err(motivo)) => Err(motivo),
+                    None => Err("a transcrição não estava pronta".into()),
+                };
+                (evento, central.entender(texto, palpite))
+            }
         };
-        let (fim, detalhe) = match resultado {
-            Ok(()) => (Fim::Feito, None),
-            Err(motivo) => (Fim::Falhou, Some(motivo)),
+        escriba = None;
+        central
+            .cumprir(evento, intencao, mem::take(&mut calada))
+            .await;
+    }
+}
+
+impl Central {
+    /// Do texto para o pedido. Se o texto não disser nada, vale o comando que a escuta achou que ouviu.
+    fn entender(
+        &self,
+        texto: Result<String, String>,
+        palpite: Option<String>,
+    ) -> Result<Intencao, String> {
+        let config = trancar(&self.config);
+        let motivo = match texto {
+            Ok(texto) => match intencao::entender(&texto, &config.comandos, &config.musicas) {
+                Some(intencao) => return Ok(intencao),
+                None if config.mostrar_ouvido => format!("ela não entendeu “{texto}”"),
+                None => "ela não entendeu o pedido".into(),
+            },
+            Err(motivo) => motivo,
         };
-        trancar(&central.painel).concluir(evento, fim, detalhe);
+        palpite.map(Intencao::Comando).ok_or(motivo)
+    }
+
+    /// O pedido em palavras, para mostrar na página, e o que a TV deve fazer.
+    fn traduzir(&self, intencao: Intencao) -> (String, Result<Acao, String>) {
+        match intencao {
+            Intencao::Comando(id) => {
+                let config = trancar(&self.config);
+                match config.comandos.iter().find(|comando| comando.id == id) {
+                    Some(comando) => (format!("“{}”", comando.frase), Ok(comando.acao.clone())),
+                    None => (
+                        format!("“{id}”"),
+                        Err("este comando foi removido; treine de novo".into()),
+                    ),
+                }
+            }
+            Intencao::Pesquisar(texto) => (
+                format!("pesquisar “{texto}” no YouTube"),
+                Ok(Acao::Pesquisar { texto }),
+            ),
+            Intencao::Tocar(Musica { nome, link }) => {
+                (format!("tocar {nome} no Spotify"), Ok(Acao::Tocar { link }))
+            }
+            Intencao::TocarSemLink(nome) => (
+                format!("abrir o Spotify, porque falta o link de “{nome}” na página"),
+                Ok(Acao::Abrir {
+                    app: App::spotify(),
+                }),
+            ),
+        }
+    }
+
+    /// Faz o que foi pedido e conta na página como terminou.
+    async fn cumprir(&self, evento: u64, intencao: Result<Intencao, String>, calada: bool) {
+        let concluir = |fim, detalhe| trancar(&self.painel).concluir(evento, fim, detalhe);
+        let (pedido, acao) = match intencao {
+            Ok(intencao) => self.traduzir(intencao),
+            Err(motivo) => {
+                self.devolver_som(calada).await;
+                return concluir(Fim::NaoEntendi, Some(motivo));
+            }
+        };
+        trancar(&self.painel).descrever(evento, pedido);
+        let tirar_o_som = matches!(
+            acao,
+            Ok(Acao::Tecla {
+                tecla: Tecla::VolumeMute,
+                ..
+            })
+        );
+        // Se a TV já calou para ouvir, "tira o som" é só deixar como está.
+        let feito = if calada && tirar_o_som {
+            Ok(())
+        } else {
+            self.devolver_som(calada).await;
+            match acao {
+                Ok(acao) => self.na_tv(&acao).await,
+                Err(motivo) => Err(motivo),
+            }
+        };
+        match feito {
+            Ok(()) => concluir(Fim::Feito, None),
+            Err(motivo) => concluir(Fim::Falhou, Some(motivo)),
+        }
+    }
+
+    /// Deixa a TV sem som para a pessoa falar. Devolve se foi preciso.
+    async fn calar_tv(&self) -> bool {
+        let tv = {
+            let config = trancar(&self.config);
+            config.tv.filter(|_| config.calar_tv)
+        };
+        let Some(tv) = tv.map(Tv::em) else {
+            return false;
+        };
+        let atrapalha = matches!(timeout(PARA_CALAR, tv.da_para_ouvir()).await, Ok(Ok(true)));
+        if atrapalha {
+            // Mesmo sem resposta, o botão pode ter funcionado. Quem devolve o som confere antes.
+            let _ = tv.deixar_muda(true).await;
+        }
+        atrapalha
+    }
+
+    async fn devolver_som(&self, calada: bool) {
+        let tv = trancar(&self.config).tv;
+        if let Some(ip) = tv.filter(|_| calada)
+            && let Err(erro) = Tv::em(ip).deixar_muda(false).await
+        {
+            eprintln!("Não consegui devolver o som da TV: {erro}.");
+        }
     }
 }
 
@@ -291,6 +457,9 @@ pub fn rotas(central: Arc<Central>) -> Router {
         .route("/ajustes", post(ajustes))
         .route("/comandos", post(criar_comando))
         .route("/comandos/apagar", post(apagar_comando))
+        .route("/musicas", post(guardar_musica))
+        .route("/musicas/apagar", post(apagar_musica))
+        .route("/pedir", post(pedir_por_escrito))
         .route("/tv", get(situacao_da_tv))
         .route("/tv/procurar", post(procurar_tv))
         .route("/tv/testar", post(testar_tv))
@@ -357,6 +526,7 @@ async fn estado(State(central): State<Arc<Central>>) -> Json<Value> {
             "palavra": { "faltaTreinar": falta(Qual::Palavra, &palavra), "relatorio": palavra },
             "comandos": { "faltaTreinar": falta(Qual::Comandos, &comandos), "relatorio": comandos },
         },
+        "sabeTranscrever": central.sabe_transcrever(),
         "minimos": { "palavra": GRAVACOES_DA_PALAVRA, "comando": GRAVACOES_POR_COMANDO },
         "config": config,
     }))
@@ -494,17 +664,21 @@ async fn engano(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PedidoDeAjustes {
     palavra: Option<String>,
     rigor: Option<f32>,
     tv: Option<Ipv4Addr>,
+    livres: Option<bool>,
+    calar_tv: Option<bool>,
+    mostrar_ouvido: Option<bool>,
 }
 
 async fn ajustes(
     State(central): State<Arc<Central>>,
     Json(pedido): Json<PedidoDeAjustes>,
 ) -> Result<(), Falha> {
-    let config = central.mudar_config(|config| {
+    central.mudar_config(|config| {
         if let Some(palavra) = pedido.palavra {
             config.palavra = texto_curto(&palavra)?;
         }
@@ -517,10 +691,15 @@ async fn ajustes(
             }
             config.tv = Some(ip);
         }
+        for (ajuste, novo) in [
+            (&mut config.livres, pedido.livres),
+            (&mut config.calar_tv, pedido.calar_tv),
+            (&mut config.mostrar_ouvido, pedido.mostrar_ouvido),
+        ] {
+            *ajuste = novo.unwrap_or(*ajuste);
+        }
         Ok(())
-    })?;
-    central.pedir(Pedido::Rigor(config.rigor));
-    Ok(())
+    })
 }
 
 fn texto_curto(texto: &str) -> Result<String, Falha> {
@@ -581,6 +760,75 @@ async fn apagar_comando(
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct PedidoDeMusica {
+    nome: String,
+    link: String,
+}
+
+async fn guardar_musica(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoDeMusica>,
+) -> Result<(), Falha> {
+    let musica = Musica {
+        nome: texto_curto(&pedido.nome)?,
+        link: Link::try_from(pedido.link).map_err(Falha::pedido)?,
+    };
+    central.mudar_config(|config| {
+        if config
+            .musicas
+            .iter()
+            .any(|outra| codigo(&outra.nome) == codigo(&musica.nome))
+        {
+            return Err(Falha::agora_nao("Já existe um link com este nome."));
+        }
+        if config.musicas.len() == MAXIMO_DE_MUSICAS {
+            return Err(Falha::agora_nao(format!(
+                "O máximo é {MAXIMO_DE_MUSICAS} links."
+            )));
+        }
+        config.musicas.push(musica);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct PedidoDeApagarMusica {
+    nome: String,
+}
+
+async fn apagar_musica(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoDeApagarMusica>,
+) -> Result<(), Falha> {
+    central.mudar_config(|config| {
+        config.musicas.retain(|musica| musica.nome != pedido.nome);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct PedidoPorEscrito {
+    texto: String,
+    /// Se for falso, só mostra o que entendeu.
+    fazer: bool,
+}
+
+async fn pedir_por_escrito(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoPorEscrito>,
+) -> Result<Json<Value>, Falha> {
+    let intencao = central
+        .entender(Ok(pedido.texto), None)
+        .map_err(Falha::pedido)?;
+    let (descricao, acao) = central.traduzir(intencao);
+    let acao = acao.map_err(Falha::agora_nao)?;
+    if pedido.fazer {
+        central.na_tv(&acao).await.map_err(Falha::agora_nao)?;
+    }
+    Ok(Json(json!({ "pedido": descricao })))
+}
+
 async fn situacao_da_tv(State(central): State<Arc<Central>>) -> Json<Value> {
     let Some(ip) = trancar(&central.config).tv else {
         return Json(json!({ "ip": null }));
@@ -616,12 +864,17 @@ async fn testar_tv(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use std::collections::HashSet;
+    use std::fs;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
     use axum::body::Body;
     use http_body_util::BodyExt;
-    use tokio::time::{sleep, timeout};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc::unbounded_channel;
+    use tokio::time::sleep;
     use tower::ServiceExt;
 
     use crate::apoio::{self, PastaTemporaria};
@@ -883,6 +1136,211 @@ mod testes {
                 .as_str()
                 .is_some_and(|erro| erro.contains("base-2.bin")),
             "{treino}"
+        );
+    }
+
+    /// Uma TV de mentira, que toca com som e sabe quando fica muda. Devolve o que pediram a ela, na ordem.
+    async fn tv_com_som(ip: Ipv4Addr) -> Arc<Mutex<Vec<String>>> {
+        let rede = TcpListener::bind((ip, tv::PORTA)).await.unwrap();
+        let pedidos = Arc::new(Mutex::new(Vec::new()));
+        let anotados = pedidos.clone();
+        tokio::spawn(async move {
+            let mut muda = false;
+            while let Ok((mut conexao, _)) = rede.accept().await {
+                let mut dados = [0; 2048];
+                let tamanho = conexao.read(&mut dados).await.unwrap();
+                let pedido = String::from_utf8_lossy(&dados[..tamanho]).into_owned();
+                if let Some(botao) = pedido.strip_prefix("POST /") {
+                    let botao = botao.split(' ').next().unwrap().to_owned();
+                    muda ^= botao == "keypress/VolumeMute";
+                    trancar(&anotados).push(botao);
+                }
+                let resposta = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>PowerOn</power-mode><muted>{muda}</muted>"
+                );
+                conexao.write_all(resposta.as_bytes()).await.unwrap();
+            }
+        });
+        pedidos
+    }
+
+    #[tokio::test]
+    async fn cala_a_tv_para_ouvir_e_devolve_o_som_antes_de_atender() {
+        let Some(bancada) = montar() else { return };
+        let ip = Ipv4Addr::new(127, 0, 0, 81);
+        let pedidos = tv_com_som(ip).await;
+        let comando = |frase: &str, acao| Comando {
+            id: codigo(frase),
+            frase: frase.into(),
+            acao,
+        };
+        let tecla = |tecla| Acao::Tecla { tecla, vezes: 1 };
+        bancada
+            .central
+            .mudar_config(|config| {
+                config.tv = Some(ip);
+                config.comandos = vec![
+                    comando("tira o som", tecla(Tecla::VolumeMute)),
+                    comando("volta", tecla(Tecla::Back)),
+                ];
+                Ok(())
+            })
+            .ok()
+            .unwrap();
+        let (avisar, avisos) = unbounded_channel();
+        tokio::spawn(atender(bancada.central.clone(), avisos));
+
+        let gravado = |id: &str| Aviso::Comando {
+            evento: 1,
+            id: id.into(),
+        };
+        // Sem o modelo de fala, o que resta de um pedido livre é o comando que a escuta achou que ouviu.
+        let livre = |palpite: Option<&str>| Aviso::Pedido {
+            evento: 1,
+            som: Vec::new(),
+            palpite: palpite.map(str::to_owned),
+        };
+        let mudo = "keypress/VolumeMute";
+        let voltar = "keypress/Back";
+        for (fim, esperados) in [
+            (gravado("volta"), vec![mudo, mudo, voltar]),
+            (livre(Some("volta")), vec![mudo, mudo, voltar]),
+            (livre(None), vec![mudo, mudo]),
+            (Aviso::Nada, vec![mudo, mudo]),
+            // A TV já calou para ouvir. Apertar de novo devolveria o som.
+            (gravado("tira-o-som"), vec![mudo]),
+            // Agora ela já estava sem som, então não há o que tirar nem devolver.
+            (gravado("volta"), vec![voltar]),
+        ] {
+            trancar(&pedidos).clear();
+            avisar.send(Aviso::Acordou).unwrap();
+            avisar.send(fim).unwrap();
+            let chegou = timeout(Duration::from_secs(10), async {
+                while trancar(&pedidos).len() < esperados.len() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                sleep(Duration::from_millis(100)).await;
+            });
+            chegou.await.unwrap();
+            assert_eq!(*trancar(&pedidos), esperados);
+        }
+    }
+
+    #[tokio::test]
+    async fn conta_a_escuta_quais_comandos_valem_na_hora() {
+        let Some(bancada) = montar() else { return };
+        let combinado = || {
+            let avisos = bancada
+                .pedidos
+                .try_iter()
+                .filter_map(|pedido| match pedido {
+                    Pedido::AceitarLivres(livres) => Some(livres),
+                    _ => None,
+                });
+            avisos.last().expect("a escuta deveria saber")
+        };
+        // Sem o modelo que escreve a fala, todos valem na hora.
+        assert_eq!(combinado(), None);
+
+        fs::create_dir(bancada.central.modelo_de_fala()).unwrap();
+        for (frase, acao) in [
+            ("abre o YouTube", json!({ "tipo": "abrir", "app": "837" })),
+            (
+                "aumenta o volume",
+                json!({ "tipo": "tecla", "tecla": "VolumeUp", "vezes": 3 }),
+            ),
+            (
+                "desliga a TV",
+                json!({ "tipo": "tecla", "tecla": "PowerOff", "vezes": 1 }),
+            ),
+        ] {
+            let comando = json!({ "frase": frase, "acao": acao });
+            assert_eq!(bancada.postar("/comandos", comando).await.0, StatusCode::OK);
+        }
+        let com_pressa = HashSet::from(["aumenta-o-volume".to_owned()]);
+        assert_eq!(combinado(), Some(com_pressa));
+
+        let desligar = json!({ "livres": false });
+        assert_eq!(bancada.postar("/ajustes", desligar).await.0, StatusCode::OK);
+        assert_eq!(combinado(), None);
+    }
+
+    #[tokio::test]
+    async fn entende_o_texto_e_so_mostra_o_que_ouviu_se_deixarem() {
+        let Some(bancada) = montar() else { return };
+        let entender = |texto: Result<&str, &str>, palpite: Option<&str>| {
+            bancada.central.entender(
+                texto.map(str::to_owned).map_err(str::to_owned),
+                palpite.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            entender(Ok("Pesquisa gatos no YouTube."), Some("volta")),
+            Ok(Intencao::Pesquisar("gatos".into()))
+        );
+        let volta = Ok(Intencao::Comando("volta".into()));
+        assert_eq!(entender(Ok("conversa da sala"), Some("volta")), volta);
+        assert_eq!(entender(Err("sem memória"), Some("volta")), volta);
+        assert_eq!(
+            entender(Err("sem memória"), None),
+            Err("sem memória".into())
+        );
+
+        let motivo = entender(Ok("conversa da sala"), None).unwrap_err();
+        assert!(!motivo.contains("conversa"), "{motivo}");
+        let ajuste = json!({ "mostrarOuvido": true });
+        assert_eq!(bancada.postar("/ajustes", ajuste).await.0, StatusCode::OK);
+        let motivo = entender(Ok("conversa da sala"), None).unwrap_err();
+        assert!(motivo.contains("conversa da sala"), "{motivo}");
+    }
+
+    #[tokio::test]
+    async fn guarda_links_do_spotify_e_toca_pelo_nome() {
+        let Some(bancada) = montar() else { return };
+        let ip = Ipv4Addr::new(127, 0, 0, 82);
+        let pedidos = tv_com_som(ip).await;
+        let usar_tv = bancada.central.mudar_config(|config| {
+            config.tv = Some(ip);
+            Ok(())
+        });
+        usar_tv.ok().unwrap();
+
+        let link = "https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU?si=1";
+        let guardar = |nome: &str, link: &str| json!({ "nome": nome, "link": link });
+        for (dados, esperado) in [
+            (guardar("Coldplay", link), StatusCode::OK),
+            (guardar("COLDPLAY", link), StatusCode::CONFLICT),
+            (
+                guardar("Outro", "https://site.example"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (guardar(" ", link), StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(bancada.postar("/musicas", dados).await.0, esperado);
+        }
+
+        let pedir = |fazer| json!({ "texto": "toca codeplay no Spotify", "fazer": fazer });
+        let entendido = (
+            StatusCode::OK,
+            json!({ "pedido": "tocar Coldplay no Spotify" }),
+        );
+        assert_eq!(bancada.postar("/pedir", pedir(false)).await, entendido);
+        assert!(trancar(&pedidos).is_empty());
+        assert_eq!(bancada.postar("/pedir", pedir(true)).await, entendido);
+        assert_eq!(
+            *trancar(&pedidos),
+            ["launch/22297?contentId=spotify%3Aartist%3A4gzpq5DPGxSnKTe4SA8HAU&mediaType=artist"]
+        );
+
+        let apagar = json!({ "nome": "Coldplay" });
+        assert_eq!(
+            bancada.postar("/musicas/apagar", apagar).await.0,
+            StatusCode::OK
+        );
+        let (_, resposta) = bancada.postar("/pedir", pedir(false)).await;
+        assert_eq!(
+            resposta["pedido"],
+            "abrir o Spotify, porque falta o link de “codeplay” na página"
         );
     }
 

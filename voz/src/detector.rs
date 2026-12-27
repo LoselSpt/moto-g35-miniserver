@@ -163,8 +163,8 @@ impl Escolha {
 
 /// Quanto a nota da palavra pode ficar abaixo do limiar para a assistente desconfiar que foi chamada.
 pub const DUVIDA: f32 = 4.5;
-/// Na dúvida, só vale um comando claro: a nota dele precisa passar do limiar por esta folga.
-const FOLGA_NA_DUVIDA: f32 = 1.5;
+/// Um comando é claro se a nota dele passa do limiar por esta folga. Na dúvida, só vale um assim.
+const FOLGA_DE_UM_COMANDO_CLARO: f32 = 1.5;
 /// Entre a palavra e o fim do comando passam pelo menos 0,8 s, o tempo de dizer o comando.
 const PASSOS_DE_UM_COMANDO: usize = 10;
 /// Tempo para dizer o comando depois da ativação: 5 s.
@@ -178,7 +178,11 @@ pub enum Percepcao {
     /// Talvez tenha sido chamada. Quem confirma é o comando.
     Desconfiou,
     Acordou,
-    Comando(String),
+    Comando {
+        frase: String,
+        /// A nota passou do limiar com folga.
+        claro: bool,
+    },
     /// O tempo acabou sem um comando.
     Desistiu,
 }
@@ -248,13 +252,13 @@ impl Assistente {
         self.comandos = detector.map(Vigia::novo);
     }
 
+    pub fn sabe_comandos(&self) -> bool {
+        self.comandos.is_some()
+    }
+
     /// Já sabe qual é a palavra de ativação?
     pub fn pronta(&self) -> bool {
         self.ativacao.is_some()
-    }
-
-    pub fn acordada(&self) -> bool {
-        self.espera.as_ref().is_some_and(Espera::certa)
     }
 
     /// Esquece o que ouviu, mas não o que aprendeu.
@@ -283,7 +287,11 @@ impl Assistente {
         let percepcao = espera.notar(folga);
         espera.faltam -= 1;
         espera.ouvidos += 1;
-        let minima = if espera.certa() { 0.0 } else { FOLGA_NA_DUVIDA };
+        let minima = if espera.certa() {
+            0.0
+        } else {
+            FOLGA_DE_UM_COMANDO_CLARO
+        };
         let comando = comando.filter(|palpite| palpite.nota >= minima);
         if comando.is_some() && !espera.certa() && espera.ouvidos < PASSOS_DE_UM_COMANDO {
             // O que parecia a palavra era o começo do próprio comando, dito sem chamar ninguém.
@@ -305,10 +313,11 @@ impl Assistente {
         self.esquecer();
         let comando = escolhido
             .zip(self.comandos.as_ref())
-            .map(|(palpite, vigia)| &vigia.detector.frases[palpite.frase]);
-        Some(comando.map_or(Percepcao::Desistiu, |comando| {
-            Percepcao::Comando(comando.clone())
-        }))
+            .map(|(palpite, vigia)| Percepcao::Comando {
+                frase: vigia.detector.frases[palpite.frase].clone(),
+                claro: palpite.nota >= FOLGA_DE_UM_COMANDO_CLARO,
+            });
+        Some(comando.unwrap_or(Percepcao::Desistiu))
     }
 }
 
@@ -396,7 +405,10 @@ mod testes {
                 .collect()
         };
 
-        let liga = Percepcao::Comando("liga".into());
+        let liga = Percepcao::Comando {
+            frase: "liga".into(),
+            claro: true,
+        };
         assert_eq!(ouvir(&conversa, 0.0), [Percepcao::Acordou, liga.clone()]);
         // Com este rigor, a mesma palavra fica um pouco abaixo do limiar.
         let na_duvida = pico - ativacao.limiar + DUVIDA / 2.0;

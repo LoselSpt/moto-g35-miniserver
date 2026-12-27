@@ -50,6 +50,22 @@ pub fn gravar_wav(arquivo: &Path, som: &[f32]) -> Result<(), hound::Error> {
     wav.finalize()
 }
 
+/// Lê o som como ele sai do microfone: amostras de 16 bits, uma depois da outra.
+pub fn de_bytes(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&par| f32::from(i16::from_le_bytes(par)))
+        .collect()
+}
+
+pub fn para_bytes(som: &[f32]) -> Vec<u8> {
+    som.iter()
+        .flat_map(|&amostra| (amostra as i16).to_le_bytes())
+        .collect()
+}
+
 fn intensidade(som: &[f32]) -> f32 {
     (som.iter().map(|a| a * a).sum::<f32>() / som.len().max(1) as f32).sqrt()
 }

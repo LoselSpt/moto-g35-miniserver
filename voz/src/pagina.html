@@ -53,6 +53,9 @@
   input[type=range] { height: 2.75rem; accent-color: var(--tinta); }
   label { display: block; font-weight: 600; margin-bottom: .25rem; }
   .linha { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .opcao { display: flex; gap: .75rem; align-items: center; min-height: 2.75rem; margin: 0; font-weight: 500; cursor: pointer; }
+  .resposta { margin: .75rem 0 0; }
+  .opcao input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--tinta); }
   .campos { display: grid; gap: .75rem; margin-bottom: .75rem; }
   @media (min-width: 34rem) { .campos { grid-template-columns: 1fr 1fr; } }
   .extremos { display: flex; justify-content: space-between; gap: 1rem; font-size: .875rem; color: var(--suave); }
@@ -92,7 +95,7 @@
 
 <main>
   <h1 id="nome">Assistente de voz</h1>
-  <p class="suave">Diga a palavra e, logo depois, o comando. Tudo é ouvido e entendido dentro do próprio celular.</p>
+  <p class="suave">Diga a palavra e, logo depois, o que você quer. Tudo é ouvido e entendido dentro do próprio celular.</p>
   <p id="problema" class="aviso" role="alert" hidden></p>
   <p id="recado" class="aviso" role="alert" hidden></p>
 
@@ -149,7 +152,7 @@
 
   <section>
     <h2>5. Comandos</h2>
-    <p class="suave">Grave cada frase 4 vezes, do jeito que você vai falar. Depois que ela acorda, há 5 segundos para dizer o comando.</p>
+    <p class="suave">Grave cada frase 4 vezes, do jeito que você vai falar. Depois que ela acorda, há 5 segundos para começar a falar.</p>
     <ul id="comandos" class="lista"></ul>
     <p><button id="sugeridos" type="button">Adicionar comandos sugeridos</button></p>
     <form id="novo">
@@ -165,7 +168,28 @@
   </section>
 
   <section>
-    <h2>6. A TV</h2>
+    <h2>6. Pedidos livres</h2>
+    <p class="suave">Ela também entende frases que ninguém gravou, como “pesquisa receita de bolo no YouTube”. Os comandos da lista acima passam a valer mesmo sem gravação. O celular escreve o que você disse, atende e esquece o som.</p>
+    <p id="sem-modelo" class="aviso" hidden>Falta instalar o modelo que escreve a fala. Rode o publicar-voz.ps1 no computador.</p>
+    <div id="opcoes">
+      <label class="opcao"><input type="checkbox" data-opcao="livres">Entender pedidos livres</label>
+      <label class="opcao"><input type="checkbox" data-opcao="calarTv">Tirar o som da TV enquanto você fala</label>
+      <label class="opcao"><input type="checkbox" data-opcao="mostrarOuvido">Mostrar aqui o que ela ouviu quando não entender</label>
+    </div>
+    <form id="pedir">
+      <h3><label for="pedido">Pedir por escrito</label></h3>
+      <p class="suave">Vale o mesmo que falar, e não precisa da palavra que acorda.</p>
+      <div class="linha">
+        <input id="pedido" type="text" maxlength="100" autocomplete="off" placeholder="pesquisa receita de bolo no YouTube" required>
+        <button type="submit" value="ver">Ver o que ela entende</button>
+        <button type="submit" value="fazer">Fazer na TV</button>
+      </div>
+      <p id="resposta" class="resposta" role="status"></p>
+    </form>
+  </section>
+
+  <section>
+    <h2>7. A TV</h2>
     <p id="tv" role="status">Consultando…</p>
     <div id="limitada" class="aviso" hidden>
       <p>O controle por aplicativos está limitado na TV, e ela pode recusar os comandos. Para liberar, use o controle remoto: Configurações, Sistema, Configurações avançadas do sistema, Controle por aplicativos móveis, Acesso à rede. Escolha Permissivo.</p>
@@ -175,6 +199,23 @@
       <button type="button" id="procurar">Procurar a TV</button>
       <button type="button" id="conferir">Conferir de novo</button>
     </div>
+  </section>
+
+  <section>
+    <h2>8. Músicas do Spotify</h2>
+    <p class="suave">Guarde aqui o que você costuma ouvir e depois diga, por exemplo, “toca Coldplay”. O que não estiver na lista ela pesquisa no YouTube.</p>
+    <ul id="musicas" class="lista"></ul>
+    <form id="nova-musica">
+      <h3>Novo link</h3>
+      <p class="suave">No Spotify, abra o artista, o álbum, a playlist ou a música, toque em Compartilhar e depois em Copiar link.</p>
+      <div class="campos">
+        <div><label for="musica">Nome que você vai falar</label><input id="musica" type="text" maxlength="40" autocomplete="off" required></div>
+        <div><label for="link">Link</label><input id="link" type="text" autocomplete="off" spellcheck="false" placeholder="https://open.spotify.com/…" required></div>
+      </div>
+      <button type="submit">Guardar</button>
+    </form>
+    <h3>Se ela não entender um nome</h3>
+    <p class="suave">Nomes estrangeiros podem sair escritos de outro jeito. Veja nas últimas vezes que acordou o que ela escreveu e guarde o mesmo link de novo, com aquele nome.</p>
   </section>
 </main>
 
@@ -211,8 +252,9 @@ const BOTOES = [['VolumeUp', 3, 'Aumentar o volume'], ['VolumeDown', 3, 'Abaixar
 const SUGERIDOS = [['abre a Netflix', { tipo: 'abrir', app: '12' }], ['abre o YouTube', { tipo: 'abrir', app: '837' }],
   ['aumenta o volume', tecla('VolumeUp', 3)], ['abaixa o volume', tecla('VolumeDown', 3)], ['tira o som', tecla('VolumeMute')],
   ['pausa o vídeo', tecla('Play')], ['volta pro início', tecla('Home')], ['desliga a TV', tecla('PowerOff')]];
+const TIPOS = { artist: 'Artista', album: 'Álbum', playlist: 'Playlist', track: 'Música' };
 const SITUACAO = { nada: 'Microfone fechado', preparando: 'Abrindo o microfone', gravando: 'Gravando', sala: 'Aprendendo o som da sala',
-  ouvindo: 'Esperando você chamar', comando: 'Ouvindo o comando' };
+  ouvindo: 'Esperando você chamar', comando: 'Ouvindo o seu pedido' };
 
 let estado, aplicativos = APPS, gravando = false;
 const desenhado = {};
@@ -401,10 +443,11 @@ function treino(qual, pronto, falta) {
   return partes;
 }
 
-function evento({ id, quando, comando, fim, detalhe, desmentido }) {
+function evento({ id, quando, comando, pedido, fim, detalhe, desmentido }) {
   const hora = new Date(quando).toLocaleTimeString('pt-BR');
-  const historia = { esperando: comando ? `“${fraseDe(comando)}”…` : 'está ouvindo…', feito: `“${fraseDe(comando)}”, feito`,
-    naoentendi: 'não entendeu o comando', falhou: `“${fraseDe(comando)}”, mas ${detalhe}` }[fim];
+  const dito = pedido ?? (comando && `“${fraseDe(comando)}”`);
+  const historia = { esperando: dito ? `${dito}…` : 'está ouvindo…', feito: `${dito}, feito`, falhou: `${dito}, mas ${detalhe}`,
+    naoentendi: detalhe ?? 'ela não entendeu o comando' }[fim];
   return criar('li', {}, criar('span', { className: 'nome', textContent: `${hora}: ${historia}` }),
     desmentido ? criar('span', { className: 'suave', textContent: 'Anotado para o próximo treino' })
       : fim === 'esperando' ? null : botao('Ninguém chamou', () => fazer(() => enviar('/engano', { evento: id }))));
@@ -430,6 +473,15 @@ function comando({ id, frase, acao }) {
     apagar);
 }
 
+function musica({ nome, link }) {
+  const apagar = criar('button', { type: 'button', className: 'discreto', textContent: 'Apagar', disabled: gravando });
+  apagar.onclick = () => confirmar(apagar, () => enviar('/musicas/apagar', { nome }));
+  return criar('li', {},
+    criar('div', { className: 'nome' }, criar('div', { textContent: nome }), criar('div', { className: 'suave', textContent: TIPOS[link.split(':')[1]] })),
+    botao('Tocar na TV', () => fazer(() => enviar('/tv/testar', { acao: { tipo: 'tocar', link } }))),
+    apagar);
+}
+
 function mostrar() {
   const { painel, config, gravacoes, minutosDeSala, minimos, modelos } = estado;
   document.body.className = painel.fazendo === 'gravando' ? 'gravando' : painel.fazendo === 'nada' ? '' : 'ouvindo';
@@ -447,6 +499,8 @@ function mostrar() {
     if (document.activeElement !== $(`#${campo}`)) $(`#${campo}`).value = config[campo];
   }
   $('#caixa-rigor').hidden = !modelos.palavra.relatorio;
+  $('#sem-modelo').hidden = estado.sabeTranscrever;
+  for (const opcao of todos('[data-opcao]')) opcao.checked = config[opcao.dataset.opcao];
   $('#ultimas').hidden = !painel.eventos.length;
   desenhar('#eventos', [painel.eventos, config.comandos], () => painel.eventos.map(evento));
 
@@ -477,6 +531,7 @@ function mostrar() {
   desenhar('#treino-comandos', [estado.treino, modelos.comandos, comandosProntos, config.comandos], () =>
     treino('comandos', comandosProntos, `Escolha dois comandos ou mais e grave cada um pelo menos ${minimos.comando} vezes. Os que não têm gravação ficam de fora.`));
   desenhar('#comandos', [config.comandos, gravacoes.comandos, aplicativos], () => config.comandos.map(comando));
+  desenhar('#musicas', config.musicas, () => config.musicas.map(musica));
   $('#sugeridos').hidden = SUGERIDOS.every(([frase]) => config.comandos.some(item => item.frase === frase));
 }
 
@@ -504,6 +559,26 @@ $('#chave').onclick = () => fazer(() => enviar('/escuta', { ligada: !estado.conf
 $('#parar').onclick = () => { gravando = false; $('#palco').hidden = true; };
 $('#palavra').onchange = () => fazer(() => enviar('/ajustes', { palavra: $('#palavra').value }));
 $('#rigor').onchange = () => fazer(() => enviar('/ajustes', { rigor: Number($('#rigor').value) }));
+for (const opcao of todos('[data-opcao]')) opcao.onchange = () => fazer(() => enviar('/ajustes', { [opcao.dataset.opcao]: opcao.checked }));
+$('#pedir').onsubmit = async envio => {
+  envio.preventDefault();
+  const { submitter } = envio;
+  const fazer = submitter.value === 'fazer';
+  submitter.disabled = true;
+  $('#resposta').textContent = fazer ? 'Fazendo. Uma pesquisa leva uns 20 segundos.' : '';
+  try {
+    const { pedido } = await enviar('/pedir', { texto: $('#pedido').value, fazer });
+    $('#resposta').textContent = `${fazer ? 'Feito' : 'Ela entendeu'}: ${pedido}.`;
+  } catch (erro) { $('#resposta').textContent = `Não deu: ${erro.message}`; }
+  submitter.disabled = false;
+};
+$('#nova-musica').onsubmit = envio => {
+  envio.preventDefault();
+  fazer(async () => {
+    await enviar('/musicas', { nome: $('#musica').value, link: $('#link').value });
+    envio.target.reset();
+  });
+};
 $('#conferir').onclick = conferirTv;
 $('#procurar').onclick = async () => {
   $('#tv').textContent = 'Procurando na rede…';

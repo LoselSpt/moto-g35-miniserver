@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
+use crate::dados::sem_acento;
+
 pub const PORTA: u16 = 8060;
 const LIMITE: Duration = Duration::from_secs(4);
 const TAMANHO_MAXIMO: usize = 256 * 1024;
@@ -21,11 +23,56 @@ const TAMANHO_MAXIMO: usize = 256 * 1024;
 const ENTRE_TOQUES: Duration = Duration::from_millis(150);
 const MAXIMO_DE_TOQUES: u8 = 20;
 
+/// O caminho até o campo de pesquisa do YouTube, com os segundos de espera antes de cada passo. O aplicativo não avisa
+/// quando uma tela fica pronta, e um botão apertado cedo demais se perde ou sai do aplicativo.
+const ATE_A_PESQUISA: [(u64, &str); 6] = [
+    // Só ao abrir o YouTube começa sempre da mesma tela. Se ele já estiver aberto, isto fecha.
+    (0, "keypress/Home"),
+    (2, "launch/837"),
+    // "Quem está assistindo?": fica com a conta destacada.
+    (8, "keypress/Select"),
+    // Abre o menu do lado, sobe do início para a pesquisa e entra.
+    (5, "keypress/Left"),
+    (1, "keypress/Up"),
+    (1, "keypress/Select"),
+];
+const PARA_LIGAR: u64 = 6;
+const SPOTIFY: &str = "22297";
+const O_QUE_TOCA: [&str; 4] = ["artist", "album", "playlist", "track"];
+const ATE_O_TECLADO: u64 = 3;
+const MAIOR_PESQUISA: usize = 100;
+/// Nos testes, a TV é de mentira e não precisa de tempo para trocar de tela.
+const PRESSA: u32 = if cfg!(test) { 500 } else { 1 };
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "lowercase")]
 pub enum Acao {
-    Abrir { app: App },
-    Tecla { tecla: Tecla, vezes: u8 },
+    Abrir {
+        app: App,
+    },
+    Tecla {
+        tecla: Tecla,
+        vezes: u8,
+    },
+    /// Procura no YouTube e deixa os resultados na tela.
+    Pesquisar {
+        texto: String,
+    },
+    /// Abre o Spotify já no que é para tocar.
+    Tocar {
+        link: Link,
+    },
+}
+
+impl Acao {
+    /// Quem mexe no volume ou pausa espera resposta na hora. Já abrir um aplicativo leva segundos, e desligar a TV por
+    /// engano incomoda: nesses casos, compensa ter certeza antes.
+    pub fn tem_pressa(&self) -> bool {
+        let Self::Tecla { tecla, .. } = self else {
+            return false;
+        };
+        !matches!(tecla, Tecla::PowerOn | Tecla::PowerOff)
+    }
 }
 
 /// Botões do controle. Os nomes são os que a TV espera.
@@ -66,6 +113,43 @@ impl TryFrom<String> for App {
             return Err("código de aplicativo inválido");
         }
         Ok(Self(codigo))
+    }
+}
+
+impl App {
+    pub fn spotify() -> Self {
+        Self(SPOTIFY.into())
+    }
+}
+
+/// Algo do Spotify, na forma que a TV espera: "spotify:playlist:" e um código de 22 letras e números.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Link(String);
+
+impl TryFrom<String> for Link {
+    type Error = &'static str;
+
+    /// Aceita o link que o Spotify copia, como `https://open.spotify.com/intl-pt/artist/CODIGO?si=...`.
+    fn try_from(texto: String) -> Result<Self, Self::Error> {
+        let partes: Vec<&str> = texto.trim().split([':', '/', '?']).collect();
+        let do_spotify = partes
+            .iter()
+            .any(|parte| ["spotify", "open.spotify.com"].contains(parte));
+        let valido = |codigo: &str| {
+            codigo.len() == 22 && codigo.chars().all(|letra| letra.is_ascii_alphanumeric())
+        };
+        partes
+            .windows(2)
+            .find(|par| do_spotify && O_QUE_TOCA.contains(&par[0]) && valido(par[1]))
+            .map(|par| Self(format!("spotify:{}:{}", par[0], par[1])))
+            .ok_or("Use o link de um artista, álbum, playlist ou música do Spotify.")
+    }
+}
+
+impl Link {
+    fn tipo(&self) -> &str {
+        self.0.split(':').nth(1).unwrap_or_default()
     }
 }
 
@@ -113,21 +197,84 @@ impl Tv {
 
     pub async fn executar(self, acao: &Acao) -> Result<(), Erro> {
         match acao {
-            Acao::Abrir { app } => self
-                .pedir(Method::POST, &format!("/launch/{}", app.0))
-                .await
-                .map(drop),
+            Acao::Abrir { app } => {
+                self.ligar().await?;
+                self.mandar(&format!("launch/{}", app.0)).await
+            }
             Acao::Tecla { tecla, vezes } => {
                 for vez in 0..(*vezes).clamp(1, MAXIMO_DE_TOQUES) {
                     if vez > 0 {
                         sleep(ENTRE_TOQUES).await;
                     }
-                    self.pedir(Method::POST, &format!("/keypress/{tecla:?}"))
-                        .await?;
+                    self.apertar(&format!("{tecla:?}")).await?;
                 }
                 Ok(())
             }
+            Acao::Pesquisar { texto } => {
+                self.ligar().await?;
+                self.pesquisar(texto).await
+            }
+            Acao::Tocar { link } => {
+                self.ligar().await?;
+                let (conteudo, tipo) = (em_codigo(&link.0), link.tipo());
+                self.mandar(&format!(
+                    "launch/{SPOTIFY}?contentId={conteudo}&mediaType={tipo}"
+                ))
+                .await
+            }
         }
+    }
+
+    /// Acende a tela, se a TV estiver em espera.
+    async fn ligar(self) -> Result<(), Erro> {
+        if !self.situacao().await?.ligada {
+            self.apertar("PowerOn").await?;
+            esperar(PARA_LIGAR).await;
+        }
+        Ok(())
+    }
+
+    async fn apertar(self, botao: &str) -> Result<(), Erro> {
+        self.mandar(&format!("keypress/{botao}")).await
+    }
+
+    async fn mandar(self, ordem: &str) -> Result<(), Erro> {
+        self.pedir(Method::POST, &format!("/{ordem}"))
+            .await
+            .map(drop)
+    }
+
+    async fn pesquisar(self, texto: &str) -> Result<(), Erro> {
+        for (segundos, ordem) in ATE_A_PESQUISA {
+            esperar(segundos).await;
+            self.mandar(ordem).await?;
+        }
+        esperar(ATE_O_TECLADO).await;
+        let letras = texto.to_lowercase();
+        for letra in letras.chars().map(sem_acento).take(MAIOR_PESQUISA) {
+            let letra = em_codigo(letra.encode_utf8(&mut [0; 4]));
+            self.apertar(&format!("Lit_{letra}")).await?;
+            sleep(ENTRE_TOQUES).await;
+        }
+        self.apertar("Enter").await
+    }
+
+    /// Está ligada e com som?
+    pub async fn da_para_ouvir(self) -> Result<bool, Erro> {
+        Ok(self.situacao().await?.ligada && !self.muda().await?)
+    }
+
+    /// Tira ou devolve o som, se já não estiver do jeito pedido.
+    pub async fn deixar_muda(self, muda: bool) -> Result<(), Erro> {
+        if self.muda().await? != muda {
+            self.apertar("VolumeMute").await?;
+        }
+        Ok(())
+    }
+
+    async fn muda(self) -> Result<bool, Erro> {
+        let audio = self.pedir(Method::GET, "/query/audio-device").await?;
+        Ok(entre(&audio, "<muted>", "</muted>").is_some_and(|(muda, _)| muda == "true"))
     }
 
     pub async fn situacao(self) -> Result<Situacao, Erro> {
@@ -188,6 +335,21 @@ impl Tv {
             Ok(None) | Err(_) => Err(Erro::SemResposta),
         }
     }
+}
+
+async fn esperar(segundos: u64) {
+    sleep(Duration::from_secs(segundos) / PRESSA).await;
+}
+
+/// O que não é letra nem número vai em código, para não mudar o endereço do pedido.
+fn em_codigo(texto: &str) -> String {
+    texto
+        .bytes()
+        .map(|byte| match byte {
+            _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// O texto entre duas marcas e o que vem depois dele.
@@ -274,26 +436,106 @@ mod testes {
 
     #[tokio::test]
     async fn aperta_os_botoes_e_abre_aplicativos() {
-        let (tv, pedidos) = tv_de_teste("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
-        tv.executar(&Acao::Tecla {
-            tecla: Tecla::VolumeUp,
-            vezes: 2,
-        })
-        .await
-        .unwrap();
-        tv.executar(&Acao::Abrir {
-            app: App::try_from("12".to_owned()).unwrap(),
-        })
-        .await
-        .unwrap();
+        let (tv, pedidos) = tv_de_teste(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>PowerOn</power-mode>",
+        )
+        .await;
+        for acao in [
+            r#"{"tipo":"tecla","tecla":"VolumeUp","vezes":2}"#,
+            r#"{"tipo":"abrir","app":"12"}"#,
+            r#"{"tipo":"tocar","link":"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU"}"#,
+        ] {
+            tv.executar(&serde_json::from_str(acao).unwrap())
+                .await
+                .unwrap();
+        }
+        let mut pedidos = pedidos.lock().unwrap().clone();
+        pedidos.retain(|pedido| pedido.starts_with("POST"));
         assert_eq!(
-            *pedidos.lock().unwrap(),
+            pedidos,
             [
                 "POST /keypress/VolumeUp HTTP/1.1",
                 "POST /keypress/VolumeUp HTTP/1.1",
-                "POST /launch/12 HTTP/1.1"
+                "POST /launch/12 HTTP/1.1",
+                "POST /launch/22297?contentId=spotify%3Aartist%3A4gzpq5DPGxSnKTe4SA8HAU&mediaType=artist HTTP/1.1",
             ]
         );
+    }
+
+    #[test]
+    fn aceita_os_links_do_spotify_e_so_eles() {
+        let ler = |texto: &str| Link::try_from(texto.to_owned());
+        let certo = ler("spotify:playlist:5xddIVAtLrZKtt4YGLM1SQ").unwrap();
+        assert_eq!(certo.tipo(), "playlist");
+        for igual in [
+            "https://open.spotify.com/playlist/5xddIVAtLrZKtt4YGLM1SQ",
+            " https://open.spotify.com/intl-pt/playlist/5xddIVAtLrZKtt4YGLM1SQ?si=0123456789abcdef ",
+        ] {
+            assert_eq!(ler(igual).as_ref(), Ok(&certo), "{igual}");
+        }
+        for errado in [
+            "",
+            "Coldplay",
+            "https://open.spotify.com/user/5xddIVAtLrZKtt4YGLM1SQ",
+            "https://open.spotify.com/playlist/curto",
+            "https://open.spotify.com/playlist/5xddIVAtLrZKtt4YGLM1S&",
+            "https://site.example/playlist/5xddIVAtLrZKtt4YGLM1SQ",
+        ] {
+            assert!(ler(errado).is_err(), "{errado}");
+        }
+    }
+
+    #[tokio::test]
+    async fn digita_a_pesquisa_no_youtube() {
+        for (situacao, antes) in [("PowerOn", None), ("DisplayOff", Some("keypress/PowerOn"))] {
+            let resposta = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>{situacao}</power-mode>"
+            );
+            let (tv, pedidos) = tv_de_teste(resposta.leak()).await;
+            let texto = "a é/".to_owned();
+            tv.executar(&Acao::Pesquisar { texto }).await.unwrap();
+            let esperados: Vec<String> = antes
+                .into_iter()
+                .chain([
+                    "keypress/Home",
+                    "launch/837",
+                    "keypress/Select",
+                    "keypress/Left",
+                    "keypress/Up",
+                    "keypress/Select",
+                    "keypress/Lit_a",
+                    "keypress/Lit_%20",
+                    "keypress/Lit_e",
+                    "keypress/Lit_%2F",
+                    "keypress/Enter",
+                ])
+                .map(|ordem| format!("POST /{ordem} HTTP/1.1"))
+                .collect();
+            let mut pedidos = pedidos.lock().unwrap().clone();
+            pedidos.retain(|pedido| pedido.starts_with("POST"));
+            assert_eq!(pedidos, esperados);
+        }
+    }
+
+    #[tokio::test]
+    async fn so_mexe_no_som_quando_precisa() {
+        for (situacao, muda, da_para_ouvir) in [
+            ("PowerOn", false, true),
+            ("PowerOn", true, false),
+            ("DisplayOff", false, false),
+        ] {
+            let resposta = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>{situacao}</power-mode><muted>{muda}</muted>"
+            );
+            let (tv, pedidos) = tv_de_teste(resposta.leak()).await;
+            assert_eq!(tv.da_para_ouvir().await, Ok(da_para_ouvir));
+            for pedida in [muda, !muda] {
+                tv.deixar_muda(pedida).await.unwrap();
+                let pedidos = pedidos.lock().unwrap();
+                let apertou = pedidos.iter().any(|p| p.contains("/keypress/VolumeMute "));
+                assert_eq!(apertou, pedida != muda);
+            }
+        }
     }
 
     #[tokio::test]

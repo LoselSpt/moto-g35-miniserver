@@ -28,7 +28,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
 | API de saúde em Rust | Em operação |
-| Assistente de voz em Rust, para comandar a TV | Instalada, falta testar com voz e TV de verdade |
+| Assistente de voz em Rust, para comandar a TV | Em operação; falta conferir na TV a pesquisa no YouTube e os links do Spotify |
 | Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
 | Bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
@@ -113,7 +113,7 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 | **SSH** | 8022 | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
 | **Web Shell** | 7681 | Terminal pelo navegador, com usuário e senha. |
 | **API de saúde** | 8080 | `GET /saude` devolve bateria, temperatura e memória em JSON. Veja [`docs/api-saude.md`](docs/api-saude.md). |
-| **Assistente de voz** | 8081 | Página para ensinar a palavra e os comandos, treinar e ligar a escuta. Veja [`docs/assistente-de-voz.md`](docs/assistente-de-voz.md). |
+| **Assistente de voz** | 8081 | Página para ensinar a palavra e os comandos, ligar a escuta e pedir por escrito. Veja [`docs/assistente-de-voz.md`](docs/assistente-de-voz.md). |
 | **Tailscale** | 8022, 7681, 8080 e 8081 | Os mesmos acessos fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
 | **Túnel Cloudflare** | nenhuma no roteador | Web Shell em qualquer navegador, por HTTPS. Alternativa ao Tailscale, desligada por padrão. |
 | **scrcpy** | 5555 | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
@@ -180,7 +180,8 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | Matar a API com `kill -9` | De volta em 28 s; o watchdog confere a cada 30 s |
 | Matar a assistente de voz com `kill -9` | De volta em 24 s, com a configuração mantida |
 | Palavra e comando em voz sintética, no aparelho, com microfone e TV de mentira | 24 de 24 entendidos, e a TV recebeu exatamente os pedidos esperados |
-| Testes automatizados da assistente, no PC | 40 de 40 |
+| Pedidos de todo tipo em voz sintética, no aparelho, com uma TV de mentira falando ao fundo | 21 de 25 atendidos na primeira tentativa |
+| Testes automatizados da assistente, no PC | 65 de 65 |
 | Aviso de microfone silenciado, simulado, com a tela apagada e com ela acesa | O guardião mostrou o Termux uma vez e deixou a tela como estava |
 | Sensor de bateria travado, simulado no aparelho | A API respondeu em 10 s com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
@@ -335,7 +336,7 @@ OK: server-watchdog.sh (PID 23071)
 | `proot-distro` em vez de Docker ou `chroot` | Funciona sem root | Chamadas de sistema mais lentas e nenhum isolamento real |
 | Watchdog em laço de shell | Não há `systemd` dentro do proot | Supervisão simples, sem ordem de partida nem dependências |
 | API de saúde em Rust, no lugar de Java | A memória caiu de cerca de 90 para 5 MB, contando o proot | Sai do Java, minha linguagem principal |
-| Assistente que reconhece comandos gravados, em vez de transcrever a fala | Treina e funciona no próprio celular, sem nuvem e com menos de 10 MB de memória | Só entende o que foi ensinado |
+| Modelo que transcreve a fala em um processo à parte, aberto só durante o pedido | Entende frases que ninguém gravou, sem nuvem, e a escuta continua com 11 MB de memória | Até 183 MB por alguns segundos e uns 2 s de espera |
 | Heartbeat e PID em arquivo | Os scripts podem rodar várias vezes sem duplicar o guardião | A parada do guardião é notada em até 2 min pelo laço do app, ou em até 15 min pelo job |
 | Um único `.env` para PC e celular | Nenhum dado real no Git e nenhum valor repetido no código | É preciso reenviar os valores ao celular quando eles mudam |
 | `sshd` independente da configuração | Um erro no `.env` não tranca o acesso ao servidor | Nenhum relevante |
@@ -348,7 +349,7 @@ OK: server-watchdog.sh (PID 23071)
 - **Senha do Web Shell só no celular.** Ela fica em `~/.ttyd_pass`, com modo 600. Na rede local o Web Shell usa HTTP sem TLS, então prefira o SSH.
 - **Acesso externo por rede privada.** Pelo Tailscale, só os aparelhos da minha conta chegam ao servidor.
 - **API sem senha, só de leitura.** Quem está na rede local ou no Tailscale consegue ver a bateria e a memória. Ela não passa pelo túnel público.
-- **Assistente de voz sem senha.** Quem está na rede local ou no Tailscale consegue ligar a escuta e comandar a TV. O som não sai do celular, e a página não devolve as gravações.
+- **Assistente de voz sem senha.** Quem está na rede local ou no Tailscale consegue ver os últimos pedidos, ligar a escuta e comandar a TV. O som não sai do celular, e a página não devolve as gravações.
 - **Túnel público desligado por padrão.** Com `MINISERVER_TUNNEL=1`, um terminal fica exposto à internet, protegido apenas por essa senha.
 - **ADB por Wi-Fi só em rede confiável.** A porta 5555 exige uma chave autorizada no aparelho, mas fica visível para a rede.
 - **Termux depurável.** Quem tiver acesso ADB ao aparelho consegue agir como o Termux. É o preço do `run-as`.
@@ -374,7 +375,7 @@ OK: server-watchdog.sh (PID 23071)
 ## Próximos passos
 
 - [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
-- [ ] Testar a assistente de voz com voz e TV de verdade
+- [ ] Conferir na TV a pesquisa no YouTube e os links do Spotify pedidos por voz
 - [ ] Guardar o histórico da API de saúde em um banco
 - [ ] Medir a estabilidade por semanas
 
