@@ -6,7 +6,7 @@
 ![Ubuntu 26.04 LTS](https://img.shields.io/badge/Ubuntu-26.04_LTS_ARM64-E95420?logo=ubuntu&logoColor=white)
 ![Bash](https://img.shields.io/badge/Bash-Termux-4EAA25?logo=gnubash&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
-![Spring Boot 3](https://img.shields.io/badge/Spring_Boot-3_com_Java_17-6DB33F?logo=springboot&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-API_de_saúde-000000?logo=rust&logoColor=white)
 ![Tailscale](https://img.shields.io/badge/Tailscale-acesso_externo-242424?logo=tailscale&logoColor=white)
 ![Sem root](https://img.shields.io/badge/root-não_precisa-10474C)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
@@ -27,7 +27,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | :--- | :--- |
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
-| API de saúde em Java 17 e Spring Boot 3 | Em operação |
+| API de saúde em Rust | Em operação |
 | Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
 | Bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
@@ -169,10 +169,10 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | `am force-stop com.termux` | Sem queda |
 | Derrubar guardião e serviços, depois rodar `religar-moto-server.ps1` | Servidor de volta |
 | Reiniciar o celular sem cabo | Não voltou em 7 min; foi religado manualmente |
-| 8 min e meio com a tela apagada, lendo a API pelo Tailscale | 17 de 17 leituras completas |
-| 10 min com a tela ligada, com o Termux:API encerrado 6 vezes pelo Android | 18 de 18 leituras com bateria |
-| Matar a API com `kill -9` | De volta em 11 s |
-| Sensor de bateria travado, simulado no aparelho | A API respondeu com `bateria: null` e encerrou o comando |
+| 9 min com a tela apagada, lendo a API pelo Tailscale | 18 de 18 leituras completas, mesmo com o Termux:API encerrado uma vez |
+| Testes automatizados da API, no próprio celular | 15 de 15 |
+| Matar a API com `kill -9` | De volta em 28 s; o watchdog confere a cada 30 s |
+| Sensor de bateria travado, simulado no aparelho | A API respondeu em 10 s com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
 
 Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados, menos o `publicar-api.ps1`, que foi usado de verdade.
@@ -210,7 +210,7 @@ As pastas seguem o lugar onde cada script roda:
 moto-g35-miniserver/
 ├── android/
 │   └── moto-guard.sh               # Guardião, em /data/local/tmp
-├── api/                            # API de saúde, em Java 17 e Spring Boot 3
+├── api/                            # API de saúde, em Rust
 ├── termux/                         # Vai para ~/ no Termux
 │   ├── boot/                       # Vai para ~/.termux/boot/
 │   │   ├── start-guard.sh          # Religa o guardião por Shizuku ou ADB local
@@ -227,7 +227,7 @@ moto-g35-miniserver/
 │   ├── parear-guardiao.ps1         # Pareia o celular com ele mesmo
 │   ├── conectar-moto-server.ps1    # SSH pelo cabo USB ou pelo Wi-Fi
 │   ├── gerenciar-shell-remoto.ps1  # Estado, reinício e senha do Web Shell
-│   ├── publicar-api.ps1            # Compila, testa e publica a API no celular
+│   ├── publicar-api.ps1            # Testa, compila e publica a API no celular
 │   └── config.ps1                  # Lê config/miniserver.env
 ├── config/
 │   ├── miniserver.env.example      # Única fonte de configuração
@@ -272,7 +272,7 @@ Copy-Item config\miniserver.env.example config\miniserver.env   # preencha com o
 
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API_JAR)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ```
 
@@ -318,6 +318,7 @@ OK: server-watchdog.sh (PID 23071)
 | Iniciar os serviços por `run-as`, fora do app | Eles sobrevivem quando o Android encerra o Termux | Exige builds depuráveis e deixa os serviços dependentes do `adbd` |
 | `proot-distro` em vez de Docker ou `chroot` | Funciona sem root | Chamadas de sistema mais lentas e nenhum isolamento real |
 | Watchdog em laço de shell | Não há `systemd` dentro do proot | Supervisão simples, sem ordem de partida nem dependências |
+| API de saúde em Rust, no lugar de Java | A memória caiu de cerca de 90 para 5 MB, contando o proot | Sai do Java, minha linguagem principal |
 | Heartbeat e PID em arquivo | Os scripts podem rodar várias vezes sem duplicar o guardião | A parada do guardião é notada em até 2 min pelo laço do app, ou em até 15 min pelo job |
 | Um único `.env` para PC e celular | Nenhum dado real no Git e nenhum valor repetido no código | É preciso reenviar os valores ao celular quando eles mudam |
 | `sshd` independente da configuração | Um erro no `.env` não tranca o acesso ao servidor | Nenhum relevante |
@@ -342,7 +343,7 @@ OK: server-watchdog.sh (PID 23071)
 - Depois de um reinício, o retorno automático depende do cabo USB e do PC ligado.
 - Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
 - Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
-- Com a API no ar e o servidor ocioso, sobra cerca de 1,4 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
+- Com a API no ar e o servidor ocioso, sobra cerca de 1,3 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
 - Não há Docker, `systemd` nem portas abaixo de 1024.
 - No Ubuntu, `uptime`, `top` e a carga do sistema mostram valores fixos criados pelo proot. A memória é real.
 - Os testes cobrem minutos, não semanas. A estabilidade de longo prazo ainda não foi medida.
@@ -355,7 +356,6 @@ OK: server-watchdog.sh (PID 23071)
 
 - [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
 - [ ] Guardar o histórico da API de saúde em um banco
-- [ ] Migrar a API para o Spring Boot 4: o suporte gratuito da linha 3.5 terminou em junho de 2026
 - [ ] Medir a estabilidade por semanas
 
 ---
