@@ -19,6 +19,11 @@
 
     <properties>
         <java.version>17</java.version>
+        <!-- A linha 3.5 do Spring Boot saiu do suporte gratuito em junho de 2026.
+             Estas versões trazem correções de segurança que ela não recebeu. -->
+        <tomcat.version>10.1.63</tomcat.version>
+        <jackson-bom.version>2.21.10</jackson-bom.version>
+        <log4j2.version>2.25.6</log4j2.version>
     </properties>
 
     <dependencies>
