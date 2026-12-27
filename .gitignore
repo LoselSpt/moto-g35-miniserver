@@ -8,5 +8,9 @@ id_*
 # Logs
 *.log
 
-# Compilação da API
+# Compilação
 target/
+
+# Assistente de voz: o publicar-voz.ps1 baixa e monta os modelos, e as gravações são de quem usa
+voz/modelos/
+voz/dados/
