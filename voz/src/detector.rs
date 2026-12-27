@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::atributos::{BLOCO, Passo, TAMANHO, TAXA};
-use crate::rede::Rede;
+use crate::rede::{self, Rede};
 
 /// Deixa os 96 números de cada passo na mesma escala, medida na fala comum.
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,10 +49,11 @@ impl Escala {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Detector {
     pub frases: Vec<String>,
-    /// Quantos passos seguidos a rede olha de uma vez.
+    /// Quantos passos seguidos as redes olham de uma vez.
     pub janela: usize,
     pub escala: Escala,
-    pub rede: Rede,
+    /// Cada uma aprendeu com uma parte diferente das gravações. Vale a média delas.
+    pub redes: Vec<Rede>,
     /// Nota mínima para aceitar uma frase.
     pub limiar: f32,
 }
@@ -72,7 +73,7 @@ impl Detector {
     pub fn palpites(&self, passos: &[Passo]) -> Vec<Palpite> {
         let notas: Vec<Vec<f32>> = passos
             .windows(self.janela)
-            .map(|janela| self.rede.notas(janela.as_flattened()))
+            .map(|janela| rede::notas(&self.redes, janela.as_flattened()))
             .collect();
         notas
             .windows(CONFIRMACOES)

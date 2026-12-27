@@ -230,13 +230,13 @@ impl Estudio<'_> {
             .collect()
     }
 
-    fn detector(&self, frases: Vec<String>, rede: Rede, limiar: f32) -> Detector {
+    fn detector(&self, frases: Vec<String>, redes: Vec<Rede>) -> Detector {
         Detector {
             frases,
             janela: self.janela,
             escala: self.escala.clone(),
-            rede,
-            limiar,
+            redes,
+            limiar: 0.0,
         }
     }
 }
@@ -256,6 +256,15 @@ fn com_musica(fala: &[f32], sorte: &mut Rng) -> Vec<f32> {
         .zip(som::musica(fala.len(), sorte))
         .for_each(|(amostra, musica)| *amostra += forca * musica);
     som
+}
+
+/// Junta à rede definitiva, a última, as que serviram para a prova.
+fn reunir(mut detectores: Vec<Detector>) -> Detector {
+    let mut detector = detectores.pop().expect("a última rede é a definitiva");
+    detector
+        .redes
+        .extend(detectores.into_iter().flat_map(|outro| outro.redes));
+    detector
 }
 
 /// A janela cobre a frase mais longa, com folga.
@@ -413,7 +422,7 @@ pub fn palavra(
         redes.len() * plano.rodadas,
         avisar,
     );
-    let mut detectores = paralelo::mapear(&redes, |&rodizio| {
+    let detectores = paralelo::mapear(&redes, |&rodizio| {
         let exemplos = variacoes
             .iter()
             .filter(|((qual, parecida, _), _)| {
@@ -438,9 +447,8 @@ pub fn palavra(
         let rede = Rede::aprender(&aula, &plano, rodizio.unwrap_or(RODIZIOS) as u64, &|| {
             etapa.avancar()
         });
-        estudio.detector(vec![nome.to_owned()], rede, 0.0)
+        estudio.detector(vec![nome.to_owned()], vec![rede])
     });
-    let mut detector = detectores.pop().expect("a última rede é a definitiva");
 
     avisar("Conferindo os resultados", 0.0);
     // Maior nota de cada fala de teste e notas de toda a fala comum que ficou de fora.
@@ -488,11 +496,12 @@ pub fn palavra(
         / PASSOS_POR_HORA;
 
     // O limiar mais baixo com até uma ativação sem querer a cada duas horas.
-    let candidatos = (2..=12).map(|meio| meio as f32 / 2.0);
-    detector.limiar = candidatos
-        .clone()
+    let limiar = (2..=12)
+        .map(|meio| meio as f32 / 2.0)
         .find(|&limiar| sem_querer(limiar) as f32 <= horas / 2.0)
         .unwrap_or(6.0);
+    let mut detector = reunir(detectores);
+    detector.limiar = limiar;
     let placar = |tipo: usize| {
         let mut placar = Placar::default();
         provas
@@ -600,7 +609,7 @@ pub fn comandos(
         redes.len() * plano.rodadas,
         avisar,
     );
-    let mut detectores = paralelo::mapear(&redes, |&rodizio| {
+    let detectores = paralelo::mapear(&redes, |&rodizio| {
         let vistos = pedidos
             .iter()
             .zip(&trechos)
@@ -631,11 +640,9 @@ pub fn comandos(
         });
         estudio.detector(
             comandos.iter().map(|comando| comando.id.clone()).collect(),
-            rede,
-            0.0,
+            vec![rede],
         )
     });
-    let detector = detectores.pop().expect("a última rede é a definitiva");
 
     avisar("Conferindo os resultados", 0.0);
     let provas = paralelo::mapear(&gravacoes, |&(classe, qual)| {
@@ -679,7 +686,7 @@ pub fn comandos(
         sem_querer: 0,
         horas: 0.0,
     };
-    Ok((detector, relatorio))
+    Ok((reunir(detectores), relatorio))
 }
 
 #[cfg(test)]

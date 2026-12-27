@@ -105,8 +105,11 @@ impl Central {
             pedidos,
         };
         for qual in [Qual::Palavra, Qual::Comandos] {
-            if let Some(modelo) = central.pasta.ler_modelo(qual)? {
-                central.usar(qual, modelo);
+            match central.pasta.ler_modelo(qual) {
+                Ok(Some(modelo)) => central.usar(qual, modelo),
+                Ok(None) => {}
+                // As gravações continuam valendo: basta treinar de novo.
+                Err(erro) => eprintln!("Este treino é de outra versão e não serve mais. {erro}"),
             }
         }
         let config = trancar(&central.config).clone();
@@ -338,7 +341,9 @@ async fn pagina() -> impl IntoResponse {
 async fn estado(State(central): State<Arc<Central>>) -> Json<Value> {
     let config = trancar(&central.config).clone();
     let [palavra, comandos] = trancar(&central.relatorios).clone();
-    let falta = |qual| central.pasta.falta_treinar(qual, &config);
+    let falta = |qual, relatorio: &Option<Relatorio>| {
+        relatorio.is_none() || central.pasta.falta_treinar(qual, &config)
+    };
     Json(json!({
         "painel": *trancar(&central.painel),
         "treino": *trancar(&central.treino),
@@ -349,8 +354,8 @@ async fn estado(State(central): State<Arc<Central>>) -> Json<Value> {
         },
         "minutosDeSala": central.pasta.minutos_de_sala(),
         "modelos": {
-            "palavra": { "relatorio": palavra, "faltaTreinar": falta(Qual::Palavra) },
-            "comandos": { "relatorio": comandos, "faltaTreinar": falta(Qual::Comandos) },
+            "palavra": { "faltaTreinar": falta(Qual::Palavra, &palavra), "relatorio": palavra },
+            "comandos": { "faltaTreinar": falta(Qual::Comandos, &comandos), "relatorio": comandos },
         },
         "minimos": { "palavra": GRAVACOES_DA_PALAVRA, "comando": GRAVACOES_POR_COMANDO },
         "config": config,
@@ -826,6 +831,29 @@ mod testes {
         assert_eq!(
             bancada.estado().await["modelos"]["palavra"]["relatorio"]["gravacoes"],
             8
+        );
+    }
+
+    #[tokio::test]
+    async fn um_treino_de_outra_versao_pede_outro_em_vez_de_impedir_o_inicio() {
+        let Some(bancada) = montar() else { return };
+        let dados = bancada._temporaria.0.join("dados");
+        std::fs::write(dados.join("modelo-palavra.json"), r#"{"detector":{}}"#).unwrap();
+        let (pedir, _pedidos) = mpsc::channel();
+        let central = Central::nova(
+            bancada.central.pasta.clone(),
+            dados,
+            bancada.central.modelos.clone(),
+            Arc::default(),
+            pedir,
+        );
+        let bancada = Bancada {
+            central: central.unwrap(),
+            ..bancada
+        };
+        assert_eq!(
+            bancada.estado().await["modelos"]["palavra"],
+            json!({ "relatorio": null, "faltaTreinar": true })
         );
     }
 
