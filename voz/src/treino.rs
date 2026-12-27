@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::atributos::{BLOCO, BLOCOS_ATE_O_PRIMEIRO_PASSO, Extrator, Modelos, Passo, TAXA};
 use crate::base::{Base, PARTES};
-use crate::detector::{Detector, Escala, Escolha, PASSOS_PARA_ESCOLHER, Palpite};
+use crate::detector::{DUVIDA, Detector, Escala, Escolha, PASSOS_PARA_ESCOLHER, Palpite};
 use crate::paralelo;
 use crate::rede::{Aula, Exemplo, Plano, Rede};
 use crate::som::{self, Ambiente, Eco};
@@ -38,6 +38,9 @@ const RODIZIOS: usize = 4;
 const CONVERSA: f32 = 10.0;
 /// Depois de acordar, o detector fica 2 s sem acordar de novo.
 const DESCANSO: usize = 25;
+/// Quantas vezes por hora a fala comum pode fazer a assistente desconfiar. Sem um comando claro logo depois, a
+/// desconfiança passa sem que ninguém perceba.
+const DESCONFIANCAS_POR_HORA: f32 = 40.0;
 /// Som de fundo de cada cena, em amostras.
 const FUNDO: usize = 4 * TAXA;
 const PASSOS_POR_HORA: f32 = 3600.0 * TAXA as f32 / BLOCO as f32;
@@ -495,13 +498,13 @@ pub fn palavra(
         .sum::<usize>() as f32
         / PASSOS_POR_HORA;
 
-    // O limiar mais baixo com até uma ativação sem querer a cada duas horas.
-    let limiar = (2..=12)
-        .map(|meio| meio as f32 / 2.0)
-        .find(|&limiar| sem_querer(limiar) as f32 <= horas / 2.0)
+    // Contar as desconfianças, que são muitas, é mais seguro do que contar as raras vezes em que ela acordaria.
+    let desconfia_em = (-32..=24)
+        .map(|quarto| quarto as f32 / 4.0)
+        .find(|&nota| sem_querer(nota) as f32 <= horas * DESCONFIANCAS_POR_HORA)
         .unwrap_or(6.0);
     let mut detector = reunir(detectores);
-    detector.limiar = limiar;
+    detector.limiar = desconfia_em + DUVIDA;
     let placar = |tipo: usize| {
         let mut placar = Placar::default();
         provas

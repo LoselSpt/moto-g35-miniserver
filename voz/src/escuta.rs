@@ -106,8 +106,18 @@ pub struct Painel {
 }
 
 impl Painel {
+    fn evento(&mut self, id: u64) -> Option<&mut Evento> {
+        self.eventos.iter_mut().find(|evento| evento.id == id)
+    }
+
+    fn entender(&mut self, evento: u64, comando: &str) {
+        if let Some(evento) = self.evento(evento) {
+            evento.comando = Some(comando.to_owned());
+        }
+    }
+
     pub fn concluir(&mut self, evento: u64, fim: Fim, detalhe: Option<String>) {
-        if let Some(evento) = self.eventos.iter_mut().find(|item| item.id == evento) {
+        if let Some(evento) = self.evento(evento) {
             evento.fim = fim;
             evento.detalhe = detalhe;
         }
@@ -179,6 +189,10 @@ pub struct Estado<M> {
     escutar: bool,
     assistente: Assistente,
     ultimos: VecDeque<Passo>,
+    /// O que ela ouviu na última vez que acordou ou desconfiou.
+    chamado: Vec<Passo>,
+    /// Evento que está esperando pelo comando.
+    em_conversa: Option<u64>,
     /// O que ela ouviu em cada uma das últimas ativações.
     ativacoes: VecDeque<(u64, Vec<Passo>)>,
     zeradas: usize,
@@ -197,6 +211,8 @@ impl<M> Default for Estado<M> {
             escutar: false,
             assistente: Assistente::default(),
             ultimos: VecDeque::new(),
+            chamado: Vec::new(),
+            em_conversa: None,
             ativacoes: VecDeque::new(),
             zeradas: 0,
             sem_som: true,
@@ -415,25 +431,36 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let Some(percepcao) = estado.assistente.ouvir(passo) else {
             return;
         };
-        let atual = estado.ativacoes.back().map_or(0, |(evento, _)| *evento);
+        if matches!(percepcao, Percepcao::Desconfiou | Percepcao::Acordou) {
+            estado.chamado = estado.ultimos.iter().copied().collect();
+        }
         match percepcao {
-            Percepcao::Acordou => self.acordar(),
-            Percepcao::Desistiu => trancar(&self.painel).concluir(atual, Fim::NaoEntendi, None),
+            Percepcao::Desconfiou => return,
+            Percepcao::Acordou => self.estado.em_conversa = Some(self.anotar(None)),
+            Percepcao::Desistiu => self.encerrar_conversa(),
             Percepcao::Comando(comando) => {
-                if let Some(evento) = trancar(&self.painel)
-                    .eventos
-                    .iter_mut()
-                    .find(|evento| evento.id == atual)
-                {
-                    evento.comando = Some(comando.clone());
-                }
-                let _ = self.comandos.send((atual, comando));
+                let evento = match self.estado.em_conversa.take() {
+                    Some(evento) => {
+                        trancar(&self.painel).entender(evento, &comando);
+                        evento
+                    }
+                    // Ela só desconfiava. O comando confirmou que era com ela.
+                    None => self.anotar(Some(comando.clone())),
+                };
+                let _ = self.comandos.send((evento, comando));
             }
         }
         self.mostrar();
     }
 
-    fn acordar(&mut self) {
+    fn encerrar_conversa(&mut self) {
+        if let Some(evento) = self.estado.em_conversa.take() {
+            trancar(&self.painel).concluir(evento, Fim::NaoEntendi, None);
+        }
+    }
+
+    /// Cria o evento de uma ativação e devolve o número dele.
+    fn anotar(&mut self, comando: Option<String>) -> u64 {
         let estado = &mut self.estado;
         let id = estado.proximo_evento;
         estado.proximo_evento += 1;
@@ -442,14 +469,14 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         }
         estado
             .ativacoes
-            .push_back((id, estado.ultimos.iter().copied().collect()));
+            .push_back((id, std::mem::take(&mut estado.chamado)));
         let quando = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |tempo| tempo.as_millis() as u64);
         let evento = Evento {
             id,
             quando,
-            comando: None,
+            comando,
             fim: Fim::Esperando,
             detalhe: None,
             desmentido: false,
@@ -457,6 +484,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let mut painel = trancar(&self.painel);
         painel.eventos.push_front(evento);
         painel.eventos.truncate(EVENTOS_GUARDADOS);
+        id
     }
 
     fn desmentir(&mut self, evento: u64) -> bool {
@@ -478,11 +506,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         if base::acrescentar(&self.pasta.enganos(), &completos).is_err() {
             return false;
         }
-        if let Some(evento) = trancar(&self.painel)
-            .eventos
-            .iter_mut()
-            .find(|item| item.id == evento)
-        {
+        if let Some(evento) = trancar(&self.painel).evento(evento) {
             evento.desmentido = true;
         }
         true
@@ -493,14 +517,8 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let estado = &mut self.estado;
         estado.extrator = None;
         estado.ultimos.clear();
-        if let Some((evento, _)) = estado
-            .ativacoes
-            .back()
-            .filter(|_| estado.assistente.acordada())
-        {
-            trancar(&self.painel).concluir(*evento, Fim::NaoEntendi, None);
-        }
         estado.assistente.esquecer();
+        self.encerrar_conversa();
     }
 
     fn fechar(&mut self) {
@@ -553,6 +571,7 @@ mod testes {
     use tokio::time::{sleep, timeout};
 
     use crate::apoio::{self, LIGA, PALAVRA, PastaTemporaria, falar, gravacao};
+    use crate::detector::DUVIDA;
 
     /// Toca um som pronto. Depois dele, repete o último instante no ritmo de um microfone de verdade.
     struct Falso {
@@ -752,6 +771,66 @@ mod testes {
         bancada
             .esperar(|painel| painel.fazendo == Fazendo::Nada)
             .await;
+    }
+
+    #[tokio::test]
+    async fn na_duvida_o_evento_so_aparece_com_o_comando() {
+        let Some(treinados) = apoio::treinados() else {
+            return;
+        };
+        let sorte = &mut Rng::with_seed(23);
+        let palavra = falar(PALAVRA, sorte);
+        // A primeira vez fica sem comando.
+        let falas = [
+            (2.0, palavra.clone()),
+            (8.0, palavra),
+            (9.0, falar(LIGA, sorte)),
+        ];
+        let som = gravacao(14, &falas);
+        let ativacao = &treinados.palavra.0;
+        let passos: Vec<Passo> = Extrator::novo(apoio::modelos().unwrap())
+            .passos(&som)
+            .iter()
+            .map(|passo| ativacao.escala.aplicar(passo))
+            .collect();
+        let notas = ativacao.palpites(&passos).into_iter().map(|p| p.nota);
+        let rigor = notas.fold(f32::MIN, f32::max) - ativacao.limiar + DUVIDA / 2.0;
+        let Some(mut bancada) = ligar(vec![som]) else {
+            return;
+        };
+
+        for pedido in [
+            Pedido::Rigor(rigor),
+            Pedido::TrocarAtivacao(Some(ativacao.clone())),
+            Pedido::TrocarComandos(Some(treinados.comandos.0.clone())),
+            Pedido::Escutar(true),
+        ] {
+            bancada.pedir.send(pedido).unwrap();
+        }
+        let comando = timeout(Duration::from_secs(20), bancada.comandos.recv())
+            .await
+            .unwrap();
+        assert_eq!(comando, Some((1, "liga".to_owned())));
+        let eventos = trancar(&bancada.painel).eventos.clone();
+        assert_eq!(eventos.len(), 1);
+        assert_eq!(eventos[0].comando.as_deref(), Some("liga"));
+
+        // O que ficou guardado para o próximo treino é a palavra, e não o comando.
+        let (resposta, espera) = oneshot::channel();
+        let evento = 1;
+        bancada
+            .pedir
+            .send(Pedido::Desmentir { evento, resposta })
+            .unwrap();
+        assert_eq!(espera.await, Ok(true));
+        let guardados: Vec<Passo> = base::ler(&bancada.pasta.enganos())
+            .unwrap()
+            .iter()
+            .map(|passo| ativacao.escala.aplicar(passo))
+            .collect();
+        let notas = ativacao.palpites(&guardados).into_iter().map(|p| p.nota);
+        let maior = notas.fold(f32::MIN, f32::max);
+        assert!(maior >= ativacao.limiar + rigor - DUVIDA, "{maior}");
     }
 
     #[tokio::test]
