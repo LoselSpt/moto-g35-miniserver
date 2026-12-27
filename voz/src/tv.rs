@@ -37,6 +37,8 @@ const ATE_A_PESQUISA: [(u64, &str); 6] = [
     (1, "keypress/Select"),
 ];
 const PARA_LIGAR: u64 = 6;
+const SPOTIFY: &str = "22297";
+const O_QUE_TOCA: [&str; 4] = ["artist", "album", "playlist", "track"];
 const ATE_O_TECLADO: u64 = 3;
 const MAIOR_PESQUISA: usize = 100;
 /// Nos testes, a TV é de mentira e não precisa de tempo para trocar de tela.
@@ -55,6 +57,10 @@ pub enum Acao {
     /// Procura no YouTube e deixa os resultados na tela.
     Pesquisar {
         texto: String,
+    },
+    /// Abre o Spotify já no que é para tocar.
+    Tocar {
+        link: Link,
     },
 }
 
@@ -110,6 +116,43 @@ impl TryFrom<String> for App {
     }
 }
 
+impl App {
+    pub fn spotify() -> Self {
+        Self(SPOTIFY.into())
+    }
+}
+
+/// Algo do Spotify, na forma que a TV espera: "spotify:playlist:" e um código de 22 letras e números.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Link(String);
+
+impl TryFrom<String> for Link {
+    type Error = &'static str;
+
+    /// Aceita o link que o Spotify copia, como `https://open.spotify.com/intl-pt/artist/CODIGO?si=...`.
+    fn try_from(texto: String) -> Result<Self, Self::Error> {
+        let partes: Vec<&str> = texto.trim().split([':', '/', '?']).collect();
+        let do_spotify = partes
+            .iter()
+            .any(|parte| ["spotify", "open.spotify.com"].contains(parte));
+        let valido = |codigo: &str| {
+            codigo.len() == 22 && codigo.chars().all(|letra| letra.is_ascii_alphanumeric())
+        };
+        partes
+            .windows(2)
+            .find(|par| do_spotify && O_QUE_TOCA.contains(&par[0]) && valido(par[1]))
+            .map(|par| Self(format!("spotify:{}:{}", par[0], par[1])))
+            .ok_or("Use o link de um artista, álbum, playlist ou música do Spotify.")
+    }
+}
+
+impl Link {
+    fn tipo(&self) -> &str {
+        self.0.split(':').nth(1).unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Erro {
     SemResposta,
@@ -154,7 +197,10 @@ impl Tv {
 
     pub async fn executar(self, acao: &Acao) -> Result<(), Erro> {
         match acao {
-            Acao::Abrir { app } => self.mandar(&format!("launch/{}", app.0)).await,
+            Acao::Abrir { app } => {
+                self.ligar().await?;
+                self.mandar(&format!("launch/{}", app.0)).await
+            }
             Acao::Tecla { tecla, vezes } => {
                 for vez in 0..(*vezes).clamp(1, MAXIMO_DE_TOQUES) {
                     if vez > 0 {
@@ -164,8 +210,28 @@ impl Tv {
                 }
                 Ok(())
             }
-            Acao::Pesquisar { texto } => self.pesquisar(texto).await,
+            Acao::Pesquisar { texto } => {
+                self.ligar().await?;
+                self.pesquisar(texto).await
+            }
+            Acao::Tocar { link } => {
+                self.ligar().await?;
+                let (conteudo, tipo) = (em_codigo(&link.0), link.tipo());
+                self.mandar(&format!(
+                    "launch/{SPOTIFY}?contentId={conteudo}&mediaType={tipo}"
+                ))
+                .await
+            }
         }
+    }
+
+    /// Acende a tela, se a TV estiver em espera.
+    async fn ligar(self) -> Result<(), Erro> {
+        if !self.situacao().await?.ligada {
+            self.apertar("PowerOn").await?;
+            esperar(PARA_LIGAR).await;
+        }
+        Ok(())
     }
 
     async fn apertar(self, botao: &str) -> Result<(), Erro> {
@@ -179,11 +245,6 @@ impl Tv {
     }
 
     async fn pesquisar(self, texto: &str) -> Result<(), Erro> {
-        let esperar = |segundos| sleep(Duration::from_secs(segundos) / PRESSA);
-        if !self.situacao().await?.ligada {
-            self.apertar("PowerOn").await?;
-            esperar(PARA_LIGAR).await;
-        }
         for (segundos, ordem) in ATE_A_PESQUISA {
             esperar(segundos).await;
             self.mandar(ordem).await?;
@@ -191,7 +252,8 @@ impl Tv {
         esperar(ATE_O_TECLADO).await;
         let letras = texto.to_lowercase();
         for letra in letras.chars().map(sem_acento).take(MAIOR_PESQUISA) {
-            self.apertar(&botao_da_letra(letra)).await?;
+            let letra = em_codigo(letra.encode_utf8(&mut [0; 4]));
+            self.apertar(&format!("Lit_{letra}")).await?;
             sleep(ENTRE_TOQUES).await;
         }
         self.apertar("Enter").await
@@ -275,17 +337,19 @@ impl Tv {
     }
 }
 
-/// O botão que digita uma letra. O que não é letra nem número vai em código, para não mudar o endereço do pedido.
-fn botao_da_letra(letra: char) -> String {
-    if letra.is_ascii_alphanumeric() {
-        return format!("Lit_{letra}");
-    }
-    let codigo: String = letra
-        .encode_utf8(&mut [0; 4])
+async fn esperar(segundos: u64) {
+    sleep(Duration::from_secs(segundos) / PRESSA).await;
+}
+
+/// O que não é letra nem número vai em código, para não mudar o endereço do pedido.
+fn em_codigo(texto: &str) -> String {
+    texto
         .bytes()
-        .map(|byte| format!("%{byte:02X}"))
-        .collect();
-    format!("Lit_{codigo}")
+        .map(|byte| match byte {
+            _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// O texto entre duas marcas e o que vem depois dele.
@@ -372,26 +436,53 @@ mod testes {
 
     #[tokio::test]
     async fn aperta_os_botoes_e_abre_aplicativos() {
-        let (tv, pedidos) = tv_de_teste("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
-        tv.executar(&Acao::Tecla {
-            tecla: Tecla::VolumeUp,
-            vezes: 2,
-        })
-        .await
-        .unwrap();
-        tv.executar(&Acao::Abrir {
-            app: App::try_from("12".to_owned()).unwrap(),
-        })
-        .await
-        .unwrap();
+        let (tv, pedidos) = tv_de_teste(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>PowerOn</power-mode>",
+        )
+        .await;
+        for acao in [
+            r#"{"tipo":"tecla","tecla":"VolumeUp","vezes":2}"#,
+            r#"{"tipo":"abrir","app":"12"}"#,
+            r#"{"tipo":"tocar","link":"spotify:artist:4gzpq5DPGxSnKTe4SA8HAU"}"#,
+        ] {
+            tv.executar(&serde_json::from_str(acao).unwrap())
+                .await
+                .unwrap();
+        }
+        let mut pedidos = pedidos.lock().unwrap().clone();
+        pedidos.retain(|pedido| pedido.starts_with("POST"));
         assert_eq!(
-            *pedidos.lock().unwrap(),
+            pedidos,
             [
                 "POST /keypress/VolumeUp HTTP/1.1",
                 "POST /keypress/VolumeUp HTTP/1.1",
-                "POST /launch/12 HTTP/1.1"
+                "POST /launch/12 HTTP/1.1",
+                "POST /launch/22297?contentId=spotify%3Aartist%3A4gzpq5DPGxSnKTe4SA8HAU&mediaType=artist HTTP/1.1",
             ]
         );
+    }
+
+    #[test]
+    fn aceita_os_links_do_spotify_e_so_eles() {
+        let ler = |texto: &str| Link::try_from(texto.to_owned());
+        let certo = ler("spotify:playlist:5xddIVAtLrZKtt4YGLM1SQ").unwrap();
+        assert_eq!(certo.tipo(), "playlist");
+        for igual in [
+            "https://open.spotify.com/playlist/5xddIVAtLrZKtt4YGLM1SQ",
+            " https://open.spotify.com/intl-pt/playlist/5xddIVAtLrZKtt4YGLM1SQ?si=0123456789abcdef ",
+        ] {
+            assert_eq!(ler(igual).as_ref(), Ok(&certo), "{igual}");
+        }
+        for errado in [
+            "",
+            "Coldplay",
+            "https://open.spotify.com/user/5xddIVAtLrZKtt4YGLM1SQ",
+            "https://open.spotify.com/playlist/curto",
+            "https://open.spotify.com/playlist/5xddIVAtLrZKtt4YGLM1S&",
+            "https://site.example/playlist/5xddIVAtLrZKtt4YGLM1SQ",
+        ] {
+            assert!(ler(errado).is_err(), "{errado}");
+        }
     }
 
     #[tokio::test]

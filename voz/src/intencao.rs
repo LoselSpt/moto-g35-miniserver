@@ -3,7 +3,7 @@
 //! O modelo escreve como soa: "Rihanna" vira "Rirana", e "no Spotify" pode virar "nos Patifai". Por isso os nomes são
 //! comparados pelo som, e trocar uma letra por outra de som vizinho custa pouco.
 
-use crate::dados::{Comando, sem_acento};
+use crate::dados::{Comando, Musica, sem_acento};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intencao {
@@ -11,16 +11,22 @@ pub enum Intencao {
     Comando(String),
     /// Procurar no YouTube.
     Pesquisar(String),
-    /// Tocar no Spotify.
-    Tocar(String),
+    /// Tocar no Spotify uma das músicas da página.
+    Tocar(Musica),
+    /// Tocar no Spotify algo que não está na página.
+    TocarSemLink(String),
 }
 
 /// O texto começa pela palavra que acorda, que pode sair em pedaços. O pedido vem logo depois dela.
 const PALAVRAS_ANTES_DO_PEDIDO: usize = 6;
 /// O que cabe a mais entre as duas: "abre o YouTube e".
 const PALAVRAS_PARA_ABRIR: usize = 4;
+/// Palavras soltas que podem ter vindo depois do pedido, como um resto de conversa.
+const SOBRA: usize = 2;
 /// A partir daqui, a frase dita e a frase de um comando são a mesma.
 const MESMA_FRASE: f32 = 0.8;
+/// Nomes de artistas saem mais tortos do que frases, principalmente os estrangeiros.
+const MESMO_NOME: f32 = 0.7;
 /// O nome de um aplicativo costuma sair torto, mas no fim do pedido quase nada mais se parece com ele.
 const MESMO_APLICATIVO: f32 = 0.6;
 
@@ -43,10 +49,6 @@ const TOCAR: &[&str] = &[
 ];
 /// Palavras que ligam o verbo ao assunto e não fazem parte dele.
 const LIGACOES: &[&str] = &["a", "o", "as", "os", "um", "uma", "por", "sobre"];
-/// Em um pedido de música, o que interessa é o nome: "uma música da banda X" é "X".
-const RODEIOS: &[&str] = &[
-    "musica", "musicas", "alguma", "coisa", "banda", "cantor", "cantora", "de", "da", "do",
-];
 const CORTESIAS: &[&[&str]] = &[
     &["por", "favor"],
     &["pra", "mim"],
@@ -55,30 +57,74 @@ const CORTESIAS: &[&[&str]] = &[
     &["na", "televisao"],
 ];
 
-pub fn entender(texto: &str, comandos: &[Comando]) -> Option<Intencao> {
+pub fn entender(texto: &str, comandos: &[Comando], musicas: &[Musica]) -> Option<Intencao> {
     let palavras = palavras(texto);
     let palavras: Vec<&str> = palavras.iter().map(String::as_str).collect();
-    comando_dito(&palavras, comandos)
-        .map(Intencao::Comando)
-        .or_else(|| pedido_livre(&palavras))
-}
-
-/// O comando cuja frase é a mesma que foi dita, com ou sem a palavra que acorda antes.
-fn comando_dito(palavras: &[&str], comandos: &[Comando]) -> Option<String> {
-    let nota = |comando: &Comando| {
-        (0..palavras.len().min(PALAVRAS_ANTES_DO_PEDIDO))
-            .map(|inicio| semelhanca(&palavras[inicio..].join(" "), &comando.frase))
-            .fold(0.0, f32::max)
+    let comando = |sobra| {
+        let frase = |dito: &str, comando: &Comando| semelhanca(dito, &comando.frase);
+        mais_parecido(&palavras, sobra, comandos, MESMA_FRASE, frase)
+            .map(|comando| Intencao::Comando(comando.id.clone()))
     };
-    comandos
-        .iter()
-        .map(|comando| (nota(comando), comando))
-        .filter(|(nota, _)| *nota >= MESMA_FRASE)
-        .max_by(|(a, _), (b, _)| a.total_cmp(b))
-        .map(|(_, comando)| comando.id.clone())
+    let comando_com_sobra = || (1..=SOBRA).find_map(comando);
+    let musica = |palavras: &[&str], sobra| {
+        let nome = |dito: &str, musica: &Musica| semelhanca_com_nome(dito, &musica.nome);
+        mais_parecido(palavras, sobra, musicas, MESMO_NOME, nome)
+            .map(|musica| Intencao::Tocar(musica.clone()))
+    };
+
+    if let Some(comando) = comando(0) {
+        return Some(comando);
+    }
+    let Some((assunto, onde)) = pedido_livre(&palavras) else {
+        // Sem um verbo conhecido, ainda pode ser só o nome da música.
+        return musica(&palavras, 0).or_else(comando_com_sobra);
+    };
+    let texto = sem_ligacoes(&assunto).join(" ");
+    let pedida = || (0..=SOBRA).find_map(|sobra| musica(&assunto, sobra));
+    match onde {
+        Onde::YouTube => Some(Intencao::Pesquisar(texto)),
+        Onde::Spotify => pedida().or(Some(Intencao::TocarSemLink(texto))),
+        // "Coloca na TV ao vivo" é um comando, e não uma música.
+        Onde::TantoFaz => pedida()
+            .or_else(comando_com_sobra)
+            .or(Some(Intencao::Pesquisar(texto))),
+    }
 }
 
-fn pedido_livre(palavras: &[&str]) -> Option<Intencao> {
+/// O item que soa como o fim do que foi dito, sem contar a `sobra`. O começo pode ter a palavra que acorda ou rodeios,
+/// como em "uma música da Anitta".
+fn mais_parecido<'a, T>(
+    palavras: &[&str],
+    sobra: usize,
+    itens: &'a [T],
+    corte: f32,
+    semelhanca: impl Fn(&str, &T) -> f32,
+) -> Option<&'a T> {
+    let palavras = &palavras[..palavras.len().saturating_sub(sobra)];
+    let finais: Vec<String> = (0..palavras.len().min(PALAVRAS_ANTES_DO_PEDIDO))
+        .map(|inicio| palavras[inicio..].join(" "))
+        .collect();
+    let nota = |item| {
+        let notas = finais.iter().map(|dito| semelhanca(dito, item));
+        notas.fold(0.0, f32::max)
+    };
+    itens
+        .iter()
+        .map(|item| (nota(item), item))
+        .filter(|(nota, _)| *nota >= corte)
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, item)| item)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Onde {
+    YouTube,
+    Spotify,
+    TantoFaz,
+}
+
+/// O assunto de um pedido que ninguém gravou e o aplicativo que a pessoa citou.
+fn pedido_livre<'a>(palavras: &[&'a str]) -> Option<(Vec<&'a str>, Onde)> {
     let (lugar, (verbo, colado)) = palavras
         .iter()
         .take(PALAVRAS_ANTES_DO_PEDIDO + PALAVRAS_PARA_ABRIR)
@@ -102,17 +148,16 @@ fn pedido_livre(palavras: &[&str]) -> Option<Intencao> {
     while let Some(cortesia) = CORTESIAS.iter().find(|c| assunto.ends_with(c)) {
         assunto.truncate(assunto.len() - cortesia.len());
     }
-    let no_youtube = tirar_aplicativo(&mut assunto, "youtube") || youtube_antes;
-    let no_spotify = !no_youtube && (tirar_aplicativo(&mut assunto, "spotify") || spotify_antes);
-    if assunto.is_empty() {
-        return None;
-    }
-    let assunto = assunto.join(" ");
-    Some(match verbo {
-        Verbo::Pesquisar if !no_spotify => Intencao::Pesquisar(sem_comeco(&assunto, &[LIGACOES])),
-        Verbo::Tocar if no_youtube => Intencao::Pesquisar(sem_comeco(&assunto, &[LIGACOES])),
-        _ => Intencao::Tocar(assunto),
-    })
+    let onde = if tirar_aplicativo(&mut assunto, "youtube") || youtube_antes {
+        Onde::YouTube
+    } else if tirar_aplicativo(&mut assunto, "spotify") || spotify_antes {
+        Onde::Spotify
+    } else if matches!(verbo, Verbo::Pesquisar) {
+        Onde::YouTube
+    } else {
+        Onde::TantoFaz
+    };
+    (!assunto.is_empty()).then_some((assunto, onde))
 }
 
 #[derive(Clone, Copy)]
@@ -148,20 +193,14 @@ fn tirar_aplicativo(assunto: &mut Vec<&str>, nome: &str) -> bool {
     inicio.is_some()
 }
 
-/// Só o nome do que tocar, sem "uma música da banda".
-pub fn sem_rodeios(assunto: &str) -> String {
-    sem_comeco(assunto, &[LIGACOES, RODEIOS])
-}
-
-/// Tira do começo as palavras que não dizem nada. A última fica, qualquer que seja.
-fn sem_comeco(assunto: &str, sobras: &[&[&str]]) -> String {
-    let mut resto = assunto;
-    while let Some((palavra, depois)) = resto.split_once(' ')
-        && sobras.iter().any(|sobras| sobras.contains(&palavra))
-    {
-        resto = depois;
-    }
-    resto.to_owned()
+/// Sem os artigos do começo. A última palavra fica, qualquer que seja.
+fn sem_ligacoes<'a, 'b>(assunto: &'b [&'a str]) -> &'b [&'a str] {
+    let ultima = assunto.len().saturating_sub(1);
+    let sobras = assunto[..ultima]
+        .iter()
+        .take_while(|palavra| LIGACOES.contains(palavra))
+        .count();
+    &assunto[sobras..]
 }
 
 /// Letras minúsculas sem acento e números, separados por espaço.
@@ -175,13 +214,26 @@ fn palavras(texto: &str) -> Vec<String> {
 }
 
 /// De 0 (nada a ver) a 1 (mesmo som).
-pub fn semelhanca(a: &str, b: &str) -> f32 {
-    let (a, b) = (sons(a), sons(b));
-    let maior = peso(&a).max(peso(&b));
-    if maior == 0.0 {
+fn semelhanca(a: &str, b: &str) -> f32 {
+    comparar(&sons(a), &sons(b), 0.0)
+}
+
+/// Compara com um nome, mesmo que "no Spotify" tenha grudado no fim dele. Esse fim conta metade, para um nome curto não
+/// ser aceito só por causa dele.
+fn semelhanca_com_nome(dito: &str, nome: &str) -> f32 {
+    const FIM: &str = "no spotify";
+    let desconto = peso(&sons(FIM)) / 2.0;
+    let com_fim = comparar(&sons(dito), &sons(&format!("{nome} {FIM}")), desconto);
+    semelhanca(dito, nome).max(com_fim)
+}
+
+/// O `desconto` é a parte que as duas têm em comum sem que isso queira dizer alguma coisa.
+fn comparar(a: &[u8], b: &[u8], desconto: f32) -> f32 {
+    let maior = peso(a).max(peso(b)) - desconto;
+    if maior <= 0.0 {
         return 0.0;
     }
-    1.0 - distancia(&a, &b) / maior
+    1.0 - distancia(a, b) / maior
 }
 
 /// Escreve do jeito que um brasileiro lê, com uma letra para cada som.
@@ -260,7 +312,15 @@ fn distancia(a: &[u8], b: &[u8]) -> f32 {
 mod testes {
     use super::*;
     use crate::dados::codigo;
-    use crate::tv::{Acao, Tecla};
+    use crate::tv::{Acao, Link, Tecla};
+
+    fn musica(nome: &str) -> Musica {
+        let link = "https://open.spotify.com/playlist/5xddIVAtLrZKtt4YGLM1SQ".to_owned();
+        Musica {
+            nome: nome.into(),
+            link: Link::try_from(link).unwrap(),
+        }
+    }
 
     fn entendido(dito: &str) -> Option<Intencao> {
         let comandos = [
@@ -283,7 +343,20 @@ mod testes {
                 vezes: 1,
             },
         });
-        entender(dito, &comandos)
+        let musicas = [
+            "Marília Mendonça",
+            "Coldplay",
+            "Billie Eilish",
+            "Matheus & Kauan",
+            "Legião Urbana",
+            "Queen",
+            "Anitta",
+            "Djavan",
+            "Iza",
+            "Treino",
+        ]
+        .map(musica);
+        entender(dito, &comandos, &musicas)
     }
 
     #[test]
@@ -321,20 +394,45 @@ mod testes {
     }
 
     #[test]
-    fn entende_o_que_tocar_no_spotify() {
-        for (dito, assunto) in [
-            ("Computadô toca Marília Mendonça", "marilia mendonca"),
-            ("Toca codeplay no Spativai.", "codeplay"),
-            ("Quero ouvir Billy Eles.", "billy eles"),
-            ("Toca Matheus e Kauan nos Patifai", "matheus e kauan"),
-            ("Pesquisa Legião Urbana no Spotify", "legiao urbana"),
-            ("Abre o Spotify e toca Legião Urbana", "legiao urbana"),
-            ("Abre o Spativai e toca Queen", "queen"),
-            ("Tocaquin", "quin"),
-            ("Toca uma música da Anita, por favor", "uma musica da anita"),
+    fn toca_as_musicas_da_pagina_mesmo_com_o_nome_torto() {
+        for (dito, nome) in [
+            ("Computadô toca Marília Mendonça", "Marília Mendonça"),
+            ("Toca codeplay no Spativai.", "Coldplay"),
+            ("Quero ouvir Billy Eles.", "Billie Eilish"),
+            ("Toca Matheus e Kauan nos Patifai", "Matheus & Kauan"),
+            ("Toca de javanos pattivai", "Djavan"),
+            ("Pesquisa Legião Urbana no Spotify", "Legião Urbana"),
+            ("Abre o Spotify e toca Legião Urbana", "Legião Urbana"),
+            ("Tocaquin", "Queen"),
+            ("Toca uma música da Anita, por favor", "Anitta"),
+            ("Toca a minha playlist de treino", "Treino"),
+            ("Computador, Coldplay", "Coldplay"),
+            ("Toca Matheus e Kauan ao vivo", "Matheus & Kauan"),
         ] {
-            let certo = Some(Intencao::Tocar(assunto.into()));
+            let certo = Some(Intencao::Tocar(musica(nome)));
             assert_eq!(entendido(dito), certo, "{dito}");
+        }
+    }
+
+    #[test]
+    fn sem_o_link_procura_no_youtube_ou_abre_o_aplicativo_pedido() {
+        for (dito, certo) in [
+            ("Toca Rirana", Intencao::Pesquisar("rirana".into())),
+            (
+                "Toca uma música da Rirana",
+                Intencao::Pesquisar("musica da rirana".into()),
+            ),
+            (
+                "Toca Rirana no Spotify",
+                Intencao::TocarSemLink("rirana".into()),
+            ),
+            // Quem pede o YouTube quer o vídeo.
+            (
+                "Toca Coldplay no YouTube",
+                Intencao::Pesquisar("coldplay".into()),
+            ),
+        ] {
+            assert_eq!(entendido(dito), Some(certo), "{dito}");
         }
     }
 
@@ -348,6 +446,8 @@ mod testes {
             ("Volta para o início.", "volta-pro-inicio"),
             ("Computador liga a TV.", "ligar-a-tv"),
             ("Computador, tevê ao vivo", "tv-ao-vivo"),
+            ("Computador, coloca na tevê ao vivo indici", "tv-ao-vivo"),
+            ("Computador, aumenta o volume da música", "aumenta-o-volume"),
         ] {
             let certo = Some(Intencao::Comando(id.into()));
             assert_eq!(entendido(dito), certo, "{dito}");
@@ -363,19 +463,10 @@ mod testes {
             "Eu acho que amanhã a gente vai ver o filme",
             "Pesquisa no YouTube.",
             "Toca",
+            "Abre o Spotify",
         ] {
             assert_eq!(entendido(dito), None, "{dito}");
         }
-    }
-
-    #[test]
-    fn do_pedido_de_musica_fica_so_o_nome() {
-        assert_eq!(sem_rodeios("uma musica da anita"), "anita");
-        assert_eq!(
-            sem_rodeios("os paralamas do sucesso"),
-            "paralamas do sucesso"
-        );
-        assert_eq!(sem_rodeios("a"), "a");
     }
 
     #[test]

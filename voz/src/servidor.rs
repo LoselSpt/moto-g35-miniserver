@@ -29,19 +29,20 @@ use tokio::time::timeout;
 
 use crate::atributos::Modelos;
 use crate::base::{self, Base};
-use crate::dados::{Comando, Config, Grupo, Modelo, Pasta, Qual, codigo};
+use crate::dados::{Comando, Config, Grupo, Modelo, Musica, Pasta, Qual, codigo};
 use crate::detector::Detector;
 use crate::escriba::Escriba;
 use crate::escuta::{Aviso, Fim, Gravacao, Painel, Pedido, trancar};
 use crate::intencao::{self, Intencao};
 use crate::treino::{self, GRAVACOES_DA_PALAVRA, GRAVACOES_POR_COMANDO, Material, Relatorio};
-use crate::tv::{self, Acao, Tecla, Tv};
+use crate::tv::{self, Acao, App, Link, Tecla, Tv};
 
 const CABECALHO: HeaderName = HeaderName::from_static("x-miniserver-voz");
 const MAIOR_RIGOR: f32 = 3.0;
 /// Mais do que isso só deixaria o treino lento.
 const MAXIMO_DE_SALA: f32 = 240.0;
 const MAXIMO_DE_COMANDOS: usize = 40;
+const MAXIMO_DE_MUSICAS: usize = 200;
 /// Se a TV demorar mais do que isso para dizer se está com som, a pessoa já está falando.
 const PARA_CALAR: Duration = Duration::from_secs(1);
 
@@ -343,43 +344,56 @@ impl Central {
     ) -> Result<Intencao, String> {
         let config = trancar(&self.config);
         let motivo = match texto {
-            Ok(texto) => match intencao::entender(&texto, &config.comandos) {
+            Ok(texto) => match intencao::entender(&texto, &config.comandos, &config.musicas) {
                 Some(intencao) => return Ok(intencao),
-                None if config.mostrar_ouvido => format!("não entendeu “{texto}”"),
-                None => "não entendeu o pedido".into(),
+                None if config.mostrar_ouvido => format!("ela não entendeu “{texto}”"),
+                None => "ela não entendeu o pedido".into(),
             },
             Err(motivo) => motivo,
         };
         palpite.map(Intencao::Comando).ok_or(motivo)
     }
 
+    /// O pedido em palavras, para mostrar na página, e o que a TV deve fazer.
+    fn traduzir(&self, intencao: Intencao) -> (String, Result<Acao, String>) {
+        match intencao {
+            Intencao::Comando(id) => {
+                let config = trancar(&self.config);
+                match config.comandos.iter().find(|comando| comando.id == id) {
+                    Some(comando) => (format!("“{}”", comando.frase), Ok(comando.acao.clone())),
+                    None => (
+                        format!("“{id}”"),
+                        Err("este comando foi removido; treine de novo".into()),
+                    ),
+                }
+            }
+            Intencao::Pesquisar(texto) => (
+                format!("pesquisar “{texto}” no YouTube"),
+                Ok(Acao::Pesquisar { texto }),
+            ),
+            Intencao::Tocar(Musica { nome, link }) => {
+                (format!("tocar {nome} no Spotify"), Ok(Acao::Tocar { link }))
+            }
+            Intencao::TocarSemLink(nome) => (
+                format!("abrir o Spotify, porque falta o link de “{nome}” na página"),
+                Ok(Acao::Abrir {
+                    app: App::spotify(),
+                }),
+            ),
+        }
+    }
+
     /// Faz o que foi pedido e conta na página como terminou.
     async fn cumprir(&self, evento: u64, intencao: Result<Intencao, String>, calada: bool) {
         let concluir = |fim, detalhe| trancar(&self.painel).concluir(evento, fim, detalhe);
-        let descrever = |pedido| trancar(&self.painel).entender(evento, None, Some(pedido));
-        let acao = match intencao {
-            Ok(Intencao::Comando(id)) => {
-                trancar(&self.painel).entender(evento, Some(&id), None);
-                trancar(&self.config)
-                    .comandos
-                    .iter()
-                    .find(|comando| comando.id == id)
-                    .map(|comando| comando.acao.clone())
-                    .ok_or("este comando foi removido; treine de novo".to_owned())
-            }
-            Ok(Intencao::Pesquisar(texto)) => {
-                descrever(format!("pesquisar “{texto}” no YouTube"));
-                Ok(Acao::Pesquisar { texto })
-            }
-            Ok(Intencao::Tocar(nome)) => {
-                descrever(format!("tocar “{nome}” no Spotify"));
-                Err("o Spotify ainda não está conectado".to_owned())
-            }
+        let (pedido, acao) = match intencao {
+            Ok(intencao) => self.traduzir(intencao),
             Err(motivo) => {
                 self.devolver_som(calada).await;
                 return concluir(Fim::NaoEntendi, Some(motivo));
             }
         };
+        trancar(&self.painel).descrever(evento, pedido);
         let tirar_o_som = matches!(
             acao,
             Ok(Acao::Tecla {
@@ -443,6 +457,9 @@ pub fn rotas(central: Arc<Central>) -> Router {
         .route("/ajustes", post(ajustes))
         .route("/comandos", post(criar_comando))
         .route("/comandos/apagar", post(apagar_comando))
+        .route("/musicas", post(guardar_musica))
+        .route("/musicas/apagar", post(apagar_musica))
+        .route("/pedir", post(pedir_por_escrito))
         .route("/tv", get(situacao_da_tv))
         .route("/tv/procurar", post(procurar_tv))
         .route("/tv/testar", post(testar_tv))
@@ -741,6 +758,75 @@ async fn apagar_comando(
         Ok(())
     })?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct PedidoDeMusica {
+    nome: String,
+    link: String,
+}
+
+async fn guardar_musica(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoDeMusica>,
+) -> Result<(), Falha> {
+    let musica = Musica {
+        nome: texto_curto(&pedido.nome)?,
+        link: Link::try_from(pedido.link).map_err(Falha::pedido)?,
+    };
+    central.mudar_config(|config| {
+        if config
+            .musicas
+            .iter()
+            .any(|outra| codigo(&outra.nome) == codigo(&musica.nome))
+        {
+            return Err(Falha::agora_nao("Já existe um link com este nome."));
+        }
+        if config.musicas.len() == MAXIMO_DE_MUSICAS {
+            return Err(Falha::agora_nao(format!(
+                "O máximo é {MAXIMO_DE_MUSICAS} links."
+            )));
+        }
+        config.musicas.push(musica);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct PedidoDeApagarMusica {
+    nome: String,
+}
+
+async fn apagar_musica(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoDeApagarMusica>,
+) -> Result<(), Falha> {
+    central.mudar_config(|config| {
+        config.musicas.retain(|musica| musica.nome != pedido.nome);
+        Ok(())
+    })
+}
+
+#[derive(Deserialize)]
+struct PedidoPorEscrito {
+    texto: String,
+    /// Se for falso, só mostra o que entendeu.
+    fazer: bool,
+}
+
+async fn pedir_por_escrito(
+    State(central): State<Arc<Central>>,
+    Json(pedido): Json<PedidoPorEscrito>,
+) -> Result<Json<Value>, Falha> {
+    let intencao = central
+        .entender(Ok(pedido.texto), None)
+        .map_err(Falha::pedido)?;
+    let (descricao, acao) = central.traduzir(intencao);
+    let acao = acao.map_err(Falha::agora_nao)?;
+    if pedido.fazer {
+        central.na_tv(&acao).await.map_err(Falha::agora_nao)?;
+    }
+    Ok(Json(json!({ "pedido": descricao })))
 }
 
 async fn situacao_da_tv(State(central): State<Arc<Central>>) -> Json<Value> {
@@ -1206,6 +1292,56 @@ mod testes {
         assert_eq!(bancada.postar("/ajustes", ajuste).await.0, StatusCode::OK);
         let motivo = entender(Ok("conversa da sala"), None).unwrap_err();
         assert!(motivo.contains("conversa da sala"), "{motivo}");
+    }
+
+    #[tokio::test]
+    async fn guarda_links_do_spotify_e_toca_pelo_nome() {
+        let Some(bancada) = montar() else { return };
+        let ip = Ipv4Addr::new(127, 0, 0, 82);
+        let pedidos = tv_com_som(ip).await;
+        let usar_tv = bancada.central.mudar_config(|config| {
+            config.tv = Some(ip);
+            Ok(())
+        });
+        usar_tv.ok().unwrap();
+
+        let link = "https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU?si=1";
+        let guardar = |nome: &str, link: &str| json!({ "nome": nome, "link": link });
+        for (dados, esperado) in [
+            (guardar("Coldplay", link), StatusCode::OK),
+            (guardar("COLDPLAY", link), StatusCode::CONFLICT),
+            (
+                guardar("Outro", "https://site.example"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (guardar(" ", link), StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(bancada.postar("/musicas", dados).await.0, esperado);
+        }
+
+        let pedir = |fazer| json!({ "texto": "toca codeplay no Spotify", "fazer": fazer });
+        let entendido = (
+            StatusCode::OK,
+            json!({ "pedido": "tocar Coldplay no Spotify" }),
+        );
+        assert_eq!(bancada.postar("/pedir", pedir(false)).await, entendido);
+        assert!(trancar(&pedidos).is_empty());
+        assert_eq!(bancada.postar("/pedir", pedir(true)).await, entendido);
+        assert_eq!(
+            *trancar(&pedidos),
+            ["launch/22297?contentId=spotify%3Aartist%3A4gzpq5DPGxSnKTe4SA8HAU&mediaType=artist"]
+        );
+
+        let apagar = json!({ "nome": "Coldplay" });
+        assert_eq!(
+            bancada.postar("/musicas/apagar", apagar).await.0,
+            StatusCode::OK
+        );
+        let (_, resposta) = bancada.postar("/pedir", pedir(false)).await;
+        assert_eq!(
+            resposta["pedido"],
+            "abrir o Spotify, porque falta o link de “codeplay” na página"
+        );
     }
 
     #[tokio::test]

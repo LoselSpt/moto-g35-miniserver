@@ -29,8 +29,9 @@ const PASSOS_POR_MINUTO: usize = 60 * TAXA / BLOCO;
 /// Ao abrir, o microfone leva um instante para acertar o volume.
 const PREPARO: usize = TAXA * 8 / 10;
 const DURACAO_DA_GRAVACAO: usize = 3 * TAXA;
-/// Som de antes de acordar que vai no começo do pedido, em bytes: 2 s, para a palavra caber inteira.
-const ANTES: usize = 2 * TAXA * size_of::<i16>();
+/// Som de antes de acordar que vai no começo do pedido, em bytes: 0,5 s. Ela acorda no fim da palavra, e mais do que
+/// isso só traria a conversa da TV.
+const ANTES: usize = TAXA / 2 * size_of::<i16>();
 /// Som sempre à mão. Na dúvida, a certeza só vem com o comando, uns 3 s depois da palavra.
 const RECENTE: usize = 5 * TAXA * size_of::<i16>();
 /// O Android não avisa quando bloqueia o microfone: só entrega silêncio absoluto.
@@ -116,7 +117,7 @@ pub struct Evento {
     /// Milissegundos desde 1970.
     pub quando: u64,
     pub comando: Option<String>,
-    /// Um pedido que não é um dos comandos, em palavras.
+    /// O que a TV vai fazer, em palavras.
     pub pedido: Option<String>,
     pub fim: Fim,
     pub detalhe: Option<String>,
@@ -139,10 +140,9 @@ impl Painel {
         self.eventos.iter_mut().find(|evento| evento.id == id)
     }
 
-    pub fn entender(&mut self, evento: u64, comando: Option<&str>, pedido: Option<String>) {
+    pub fn descrever(&mut self, evento: u64, pedido: String) {
         if let Some(evento) = self.evento(evento) {
-            evento.comando = comando.map(str::to_owned);
-            evento.pedido = pedido;
+            evento.pedido = Some(pedido);
         }
     }
 
@@ -234,6 +234,8 @@ pub struct Estado<M> {
     recente: VecDeque<u8>,
     /// O que ela ouviu na última vez que acordou ou desconfiou.
     chamado: Vec<Passo>,
+    /// Quanto som veio depois disso, em bytes.
+    desde_o_chamado: usize,
     conversa: Option<Conversa>,
     /// O que ela ouviu em cada uma das últimas ativações.
     ativacoes: VecDeque<(u64, Vec<Passo>)>,
@@ -256,12 +258,21 @@ impl<M> Default for Estado<M> {
             ultimos: VecDeque::new(),
             recente: VecDeque::new(),
             chamado: Vec::new(),
+            desde_o_chamado: 0,
             conversa: None,
             ativacoes: VecDeque::new(),
             zeradas: 0,
             sem_som: true,
             proximo_evento: 1,
         }
+    }
+}
+
+impl<M> Estado<M> {
+    /// Ela pode ter sido chamada agora.
+    fn marcar_chamado(&mut self) {
+        self.chamado = self.ultimos.iter().copied().collect();
+        self.desde_o_chamado = 0;
     }
 }
 
@@ -476,6 +487,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let sobra = (estado.recente.len() + bytes.len()).saturating_sub(RECENTE);
         estado.recente.drain(..sobra);
         estado.recente.extend(bytes);
+        estado.desde_o_chamado += bytes.len();
         let Some(conversa) = estado.conversa.as_mut().filter(|_| estado.livres.is_some()) else {
             return;
         };
@@ -534,11 +546,11 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
             }
             _ if ouvindo_ate_o_fim => return,
             Percepcao::Desconfiou => {
-                estado.chamado = estado.ultimos.iter().copied().collect();
+                estado.marcar_chamado();
                 return;
             }
             Percepcao::Acordou => {
-                estado.chamado = estado.ultimos.iter().copied().collect();
+                estado.marcar_chamado();
                 self.comecar_conversa(None);
             }
             Percepcao::Desistiu => {
@@ -557,9 +569,13 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         if let Some(conversa) = self.estado.conversa.take_if(pronta)
             && let Some(id) = conversa.palpite
         {
-            let evento = conversa.evento;
-            trancar(&self.painel).entender(evento, Some(&id), None);
-            self.avisar(Aviso::Comando { evento, id });
+            if let Some(evento) = trancar(&self.painel).evento(conversa.evento) {
+                evento.comando = Some(id.clone());
+            }
+            self.avisar(Aviso::Comando {
+                evento: conversa.evento,
+                id,
+            });
             self.mostrar();
         }
     }
@@ -567,11 +583,9 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
     /// Com um palpite, o pedido começou antes de ela ter certeza de que era com ela.
     fn comecar_conversa(&mut self, palpite: Option<String>) {
         let evento = self.anotar(None);
-        let mut som: Vec<u8> = self.estado.recente.iter().copied().collect();
-        if palpite.is_none() {
-            som.drain(..som.len().saturating_sub(ANTES));
-        }
-        let ouvido = som::de_bytes(&som);
+        let recente: Vec<u8> = self.estado.recente.iter().copied().collect();
+        let do_pedido = recente.len().min(ANTES + self.estado.desde_o_chamado);
+        let ouvido = som::de_bytes(&recente);
         self.estado.conversa = Some(Conversa {
             evento,
             fala: if palpite.is_some() {
@@ -579,7 +593,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
             } else {
                 Fala::nova(&ouvido)
             },
-            som,
+            som: recente[recente.len() - do_pedido..].to_vec(),
             palpite,
             com_pressa: false,
         });
@@ -980,7 +994,10 @@ mod testes {
             .unwrap();
         assert!(cena[inicio..].starts_with(&som));
         let segundos = |bytes: usize| bytes as f32 / (2 * TAXA) as f32;
-        assert!(segundos(inicio) < 14.0, "perdeu o começo da palavra");
+        assert!(
+            (14.0..15.0).contains(&segundos(inicio)),
+            "deveria começar no fim da palavra"
+        );
         let fim = 15.0 + frase.len() as f32 / TAXA as f32;
         assert!(segundos(inicio + som.len()) > fim, "cortou o fim da frase");
 
@@ -1060,7 +1077,7 @@ mod testes {
         let notas = ativacao.palpites(&passos).into_iter().map(|p| p.nota);
         let rigor = notas.fold(f32::MIN, f32::max) - ativacao.limiar + DUVIDA / 2.0;
 
-        // Quando a certeza só vem com o comando, o pedido livre inclui a palavra dita antes.
+        // Quando a certeza só vem com o comando, o pedido livre começa perto da palavra dita antes.
         let Some(mut bancada) = ligar(vec![som.clone()]) else {
             return;
         };
@@ -1076,8 +1093,12 @@ mod testes {
             panic!("o pedido deveria esperar pelo texto");
         };
         assert_eq!(palpite, "liga");
-        let palavra = &som::para_bytes(&som)[8 * 2 * TAXA..][..TAXA];
-        assert!(pedido.windows(TAXA).any(|trecho| trecho == palavra));
+        let bytes = som::para_bytes(&som);
+        let tem = |segundo: usize| {
+            let trecho = &bytes[segundo * 2 * TAXA..][..TAXA];
+            pedido.windows(TAXA).any(|parte| parte == trecho)
+        };
+        assert!(tem(9) && !tem(7));
 
         let Some(mut bancada) = ligar(vec![som]) else {
             return;

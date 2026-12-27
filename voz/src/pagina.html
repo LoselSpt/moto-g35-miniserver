@@ -54,7 +54,7 @@
   label { display: block; font-weight: 600; margin-bottom: .25rem; }
   .linha { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   .opcao { display: flex; gap: .75rem; align-items: center; min-height: 2.75rem; margin: 0; font-weight: 500; cursor: pointer; }
-  #pesquisando { margin: .5rem 0 0; }
+  .resposta { margin: .75rem 0 0; }
   .opcao input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--tinta); }
   .campos { display: grid; gap: .75rem; margin-bottom: .75rem; }
   @media (min-width: 34rem) { .campos { grid-template-columns: 1fr 1fr; } }
@@ -176,13 +176,15 @@
       <label class="opcao"><input type="checkbox" data-opcao="calarTv">Tirar o som da TV enquanto você fala</label>
       <label class="opcao"><input type="checkbox" data-opcao="mostrarOuvido">Mostrar aqui o que ela ouviu quando não entender</label>
     </div>
-    <form id="pesquisa">
-      <h3><label for="assunto">Testar a pesquisa no YouTube</label></h3>
+    <form id="pedir">
+      <h3><label for="pedido">Pedir por escrito</label></h3>
+      <p class="suave">Vale o mesmo que falar, e não precisa da palavra que acorda.</p>
       <div class="linha">
-        <input id="assunto" type="text" maxlength="100" autocomplete="off" placeholder="receita de bolo" required>
-        <button type="submit">Pesquisar na TV</button>
+        <input id="pedido" type="text" maxlength="100" autocomplete="off" placeholder="pesquisa receita de bolo no YouTube" required>
+        <button type="submit" value="ver">Ver o que ela entende</button>
+        <button type="submit" value="fazer">Fazer na TV</button>
       </div>
-      <p id="pesquisando" class="suave" role="status"></p>
+      <p id="resposta" class="resposta" role="status"></p>
     </form>
   </section>
 
@@ -197,6 +199,23 @@
       <button type="button" id="procurar">Procurar a TV</button>
       <button type="button" id="conferir">Conferir de novo</button>
     </div>
+  </section>
+
+  <section>
+    <h2>8. Músicas do Spotify</h2>
+    <p class="suave">Guarde aqui o que você costuma ouvir e depois diga, por exemplo, “toca Coldplay”. O que não estiver na lista ela pesquisa no YouTube.</p>
+    <ul id="musicas" class="lista"></ul>
+    <form id="nova-musica">
+      <h3>Novo link</h3>
+      <p class="suave">No Spotify, abra o artista, o álbum, a playlist ou a música, toque em Compartilhar e depois em Copiar link.</p>
+      <div class="campos">
+        <div><label for="musica">Nome que você vai falar</label><input id="musica" type="text" maxlength="40" autocomplete="off" required></div>
+        <div><label for="link">Link</label><input id="link" type="text" autocomplete="off" spellcheck="false" placeholder="https://open.spotify.com/…" required></div>
+      </div>
+      <button type="submit">Guardar</button>
+    </form>
+    <h3>Se ela não entender um nome</h3>
+    <p class="suave">Nomes estrangeiros podem sair escritos de outro jeito. Veja nas últimas vezes que acordou o que ela escreveu e guarde o mesmo link de novo, com aquele nome.</p>
   </section>
 </main>
 
@@ -233,6 +252,7 @@ const BOTOES = [['VolumeUp', 3, 'Aumentar o volume'], ['VolumeDown', 3, 'Abaixar
 const SUGERIDOS = [['abre a Netflix', { tipo: 'abrir', app: '12' }], ['abre o YouTube', { tipo: 'abrir', app: '837' }],
   ['aumenta o volume', tecla('VolumeUp', 3)], ['abaixa o volume', tecla('VolumeDown', 3)], ['tira o som', tecla('VolumeMute')],
   ['pausa o vídeo', tecla('Play')], ['volta pro início', tecla('Home')], ['desliga a TV', tecla('PowerOff')]];
+const TIPOS = { artist: 'Artista', album: 'Álbum', playlist: 'Playlist', track: 'Música' };
 const SITUACAO = { nada: 'Microfone fechado', preparando: 'Abrindo o microfone', gravando: 'Gravando', sala: 'Aprendendo o som da sala',
   ouvindo: 'Esperando você chamar', comando: 'Ouvindo o seu pedido' };
 
@@ -427,7 +447,7 @@ function evento({ id, quando, comando, pedido, fim, detalhe, desmentido }) {
   const hora = new Date(quando).toLocaleTimeString('pt-BR');
   const dito = pedido ?? (comando && `“${fraseDe(comando)}”`);
   const historia = { esperando: dito ? `${dito}…` : 'está ouvindo…', feito: `${dito}, feito`, falhou: `${dito}, mas ${detalhe}`,
-    naoentendi: detalhe ?? 'não entendeu o comando' }[fim];
+    naoentendi: detalhe ?? 'ela não entendeu o comando' }[fim];
   return criar('li', {}, criar('span', { className: 'nome', textContent: `${hora}: ${historia}` }),
     desmentido ? criar('span', { className: 'suave', textContent: 'Anotado para o próximo treino' })
       : fim === 'esperando' ? null : botao('Ninguém chamou', () => fazer(() => enviar('/engano', { evento: id }))));
@@ -450,6 +470,15 @@ function comando({ id, frase, acao }) {
     botao(feitas < META.comando ? 'Gravar' : 'Gravar mais', () => gravar(grupo, META.comando, falas),
       { className: feitas < META.comando ? 'principal' : '' }),
     botao('Testar na TV', () => fazer(() => enviar('/tv/testar', { acao }))),
+    apagar);
+}
+
+function musica({ nome, link }) {
+  const apagar = criar('button', { type: 'button', className: 'discreto', textContent: 'Apagar', disabled: gravando });
+  apagar.onclick = () => confirmar(apagar, () => enviar('/musicas/apagar', { nome }));
+  return criar('li', {},
+    criar('div', { className: 'nome' }, criar('div', { textContent: nome }), criar('div', { className: 'suave', textContent: TIPOS[link.split(':')[1]] })),
+    botao('Tocar na TV', () => fazer(() => enviar('/tv/testar', { acao: { tipo: 'tocar', link } }))),
     apagar);
 }
 
@@ -502,6 +531,7 @@ function mostrar() {
   desenhar('#treino-comandos', [estado.treino, modelos.comandos, comandosProntos, config.comandos], () =>
     treino('comandos', comandosProntos, `Escolha dois comandos ou mais e grave cada um pelo menos ${minimos.comando} vezes. Os que não têm gravação ficam de fora.`));
   desenhar('#comandos', [config.comandos, gravacoes.comandos, aplicativos], () => config.comandos.map(comando));
+  desenhar('#musicas', config.musicas, () => config.musicas.map(musica));
   $('#sugeridos').hidden = SUGERIDOS.every(([frase]) => config.comandos.some(item => item.frase === frase));
 }
 
@@ -530,14 +560,24 @@ $('#parar').onclick = () => { gravando = false; $('#palco').hidden = true; };
 $('#palavra').onchange = () => fazer(() => enviar('/ajustes', { palavra: $('#palavra').value }));
 $('#rigor').onchange = () => fazer(() => enviar('/ajustes', { rigor: Number($('#rigor').value) }));
 for (const opcao of todos('[data-opcao]')) opcao.onchange = () => fazer(() => enviar('/ajustes', { [opcao.dataset.opcao]: opcao.checked }));
-$('#pesquisa').onsubmit = async envio => {
+$('#pedir').onsubmit = async envio => {
   envio.preventDefault();
-  const enviarPesquisa = envio.submitter;
-  enviarPesquisa.disabled = true;
-  $('#pesquisando').textContent = 'Abrindo o YouTube e digitando. Leva uns 20 segundos.';
-  await fazer(() => enviar('/tv/testar', { acao: { tipo: 'pesquisar', texto: $('#assunto').value } }));
-  $('#pesquisando').textContent = '';
-  enviarPesquisa.disabled = false;
+  const { submitter } = envio;
+  const fazer = submitter.value === 'fazer';
+  submitter.disabled = true;
+  $('#resposta').textContent = fazer ? 'Fazendo. Uma pesquisa leva uns 20 segundos.' : '';
+  try {
+    const { pedido } = await enviar('/pedir', { texto: $('#pedido').value, fazer });
+    $('#resposta').textContent = `${fazer ? 'Feito' : 'Ela entendeu'}: ${pedido}.`;
+  } catch (erro) { $('#resposta').textContent = `Não deu: ${erro.message}`; }
+  submitter.disabled = false;
+};
+$('#nova-musica').onsubmit = envio => {
+  envio.preventDefault();
+  fazer(async () => {
+    await enviar('/musicas', { nome: $('#musica').value, link: $('#link').value });
+    envio.target.reset();
+  });
 };
 $('#conferir').onclick = conferirTv;
 $('#procurar').onclick = async () => {

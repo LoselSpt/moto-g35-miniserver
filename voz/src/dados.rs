@@ -17,7 +17,7 @@ use crate::base;
 use crate::detector::Detector;
 use crate::som;
 use crate::treino::Relatorio;
-use crate::tv::Acao;
+use crate::tv::{Acao, Link};
 
 type Resultado<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -36,6 +36,7 @@ pub struct Config {
     /// Mostra na página o que foi ouvido e não foi entendido.
     pub mostrar_ouvido: bool,
     pub comandos: Vec<Comando>,
+    pub musicas: Vec<Musica>,
 }
 
 impl Default for Config {
@@ -49,6 +50,7 @@ impl Default for Config {
             calar_tv: true,
             mostrar_ouvido: false,
             comandos: Vec::new(),
+            musicas: Vec::new(),
         }
     }
 }
@@ -58,6 +60,13 @@ pub struct Comando {
     pub id: String,
     pub frase: String,
     pub acao: Acao,
+}
+
+/// Um artista, álbum, playlist ou música do Spotify, com o nome que a pessoa vai falar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Musica {
+    pub nome: String,
+    pub link: Link,
 }
 
 /// Um conjunto de gravações. Cada um tem a sua pasta.
