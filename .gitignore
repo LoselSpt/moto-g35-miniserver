@@ -7,3 +7,6 @@ id_*
 
 # Logs
 *.log
+
+# Compilação da API
+target/
