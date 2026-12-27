@@ -35,14 +35,18 @@ else
   echo "Desligado"
 fi
 
-echo "--- Tailscale (tun0) ---"
+echo "--- Tailscale ---"
 # O Android nega netlink ao Termux, entao "ip addr" sempre falha aqui. O ioctl SIOCGIFADDR funciona.
+# O numero da interface muda a cada reconexao da VPN (tun0, tun1...).
 python - <<'P' || echo "Nao conectado"
 import fcntl, socket, struct, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-try:
-    r = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", b"tun0"))
-except OSError:
-    sys.exit(1)
-print(socket.inet_ntoa(r[20:24]))
+for n in range(10):
+    try:
+        r = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", b"tun%d" % n))
+    except OSError:
+        continue
+    print(socket.inet_ntoa(r[20:24]))
+    sys.exit(0)
+sys.exit(1)
 P
