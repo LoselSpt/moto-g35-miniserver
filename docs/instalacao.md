@@ -107,12 +107,12 @@ proot-distro login ubuntu --user usuario -- bash -c \
 ```powershell
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API|VOZ)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ssh moto-host 'chmod 600 ~/miniserver.env; chmod 700 ~/*.sh ~/.termux/boot/*.sh'
 ```
 
-O celular só precisa dessas quatro linhas da configuração; a chave e o caminho do `adb` ficam no PC.
+O celular só precisa dessas cinco linhas da configuração; a chave e o caminho do `adb` ficam no PC.
 
 Se a execução de scripts estiver bloqueada no PowerShell, libere só na janela atual e defina a senha do Web Shell:
 
@@ -221,10 +221,14 @@ O `status-remote.sh` mostra o endereço. Para desligar, volte o valor para `0`, 
 
 Uma API em Rust informa bateria, temperatura e memória do celular. Para publicar, siga [`api-saude.md`](api-saude.md#publicar).
 
-## 13. Conferir
+## 13. Assistente de voz (opcional)
+
+Uma assistente treinada com a sua voz controla uma TV Roku. Para instalar, siga [`assistente-de-voz.md`](assistente-de-voz.md#instalar).
+
+## 14. Conferir
 
 ```powershell
 .\pc\gerenciar-shell-remoto.ps1
 ```
 
-`sshd`, `ttyd` e `server-watchdog.sh` devem aparecer como `OK`. O `cloudflared` só aparece ligado com `MINISERVER_TUNNEL=1`, e a API, depois do passo 12.
+`sshd`, `ttyd` e `server-watchdog.sh` devem aparecer como `OK`. O `cloudflared` só aparece ligado com `MINISERVER_TUNNEL=1`. A API aparece depois do passo 12, e a assistente, depois do 13.

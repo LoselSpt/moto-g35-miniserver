@@ -6,7 +6,7 @@
 ![Ubuntu 26.04 LTS](https://img.shields.io/badge/Ubuntu-26.04_LTS_ARM64-E95420?logo=ubuntu&logoColor=white)
 ![Bash](https://img.shields.io/badge/Bash-Termux-4EAA25?logo=gnubash&logoColor=white)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE)
-![Rust](https://img.shields.io/badge/Rust-API_de_saúde-000000?logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-API_e_assistente_de_voz-000000?logo=rust&logoColor=white)
 ![Tailscale](https://img.shields.io/badge/Tailscale-acesso_externo-242424?logo=tailscale&logoColor=white)
 ![Sem root](https://img.shields.io/badge/root-não_precisa-10474C)
 [![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
@@ -28,6 +28,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
 | API de saúde em Rust | Em operação |
+| Assistente de voz em Rust, para comandar a TV | Instalada, falta testar com voz e TV de verdade |
 | Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
 | Bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
@@ -38,7 +39,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 
 ## Arquitetura
 
-**Acesso.** A caixa é o celular. SSH e Web Shell levam ao mesmo Ubuntu onde roda a API, de casa ou de fora pelo Tailscale. O túnel público é opcional:
+**Acesso.** A caixa é o celular. SSH e Web Shell levam ao mesmo Ubuntu onde rodam a API e a assistente de voz, de casa ou de fora pelo Tailscale. O túnel público é opcional:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -51,6 +52,7 @@ flowchart TB
         TTYD["ttyd, o Web Shell<br/>porta 7681"]
         SSHD["sshd<br/>porta 8022"]
         API["API de saúde<br/>porta 8080"]
+        VOZ["Assistente de voz<br/>porta 8081, comanda a TV"]
         UBU["Ubuntu 26.04 em proot<br/>tmux e aplicações"]
     end
 
@@ -59,9 +61,11 @@ flowchart TB
     LAN --> TTYD
     LAN --> SSHD
     LAN --> API
+    LAN --> VOZ
     TTYD --> UBU
     SSHD --> UBU
     API --> UBU
+    VOZ --> UBU
 ```
 
 **Vigilância.** Cada script vigia o seguinte e o religa quando ele cai:
@@ -73,7 +77,7 @@ flowchart TB
     START["start-guard.sh<br/>celular, no boot e a cada 15 min"]
     GUARD["moto-guard.sh<br/>usuário shell, a cada 15 s"]
     WD["server-watchdog.sh<br/>usuário do Termux, a cada 30 s"]
-    SRV["sshd, ttyd, cloudflared<br/>e API de saúde"]
+    SRV["sshd, ttyd, cloudflared,<br/>API e assistente de voz"]
 
     TASK -->|ADB| GUARD
     START -->|Shizuku ou ADB local| GUARD
@@ -89,8 +93,8 @@ Cada camada roda com uma identidade diferente, e é isso que define quem consegu
 | Camada | Usuário | Papel |
 | :--- | :--- | :--- |
 | **Android 15** | `shell` (uid 2000) | Roda o guardião. Pode desfazer restrições do sistema e iniciar processos como Termux por `run-as`. |
-| **Termux** | usuário do app | Roda o watchdog, `sshd`, `ttyd` e `cloudflared`. |
-| **Ubuntu (proot)** | usuário comum | Onde ficam as aplicações: a API, mantida pelo watchdog, e o que for aberto na sessão `tmux`, que sobrevive a quedas de conexão. |
+| **Termux** | usuário do app | Roda o watchdog, `sshd`, `ttyd`, `cloudflared` e o programa que lê o microfone. |
+| **Ubuntu (proot)** | usuário comum | Onde ficam as aplicações: a API e a assistente de voz, mantidas pelo watchdog, e o que for aberto na sessão `tmux`, que sobrevive a quedas de conexão. |
 | **PC com Windows** | usuário local | Acessa o servidor e o religa por ADB quando ele não volta sozinho. |
 
 ### Por que os serviços sobrevivem
@@ -109,7 +113,8 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 | **SSH** | 8022 | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
 | **Web Shell** | 7681 | Terminal pelo navegador, com usuário e senha. |
 | **API de saúde** | 8080 | `GET /saude` devolve bateria, temperatura e memória em JSON. Veja [`docs/api-saude.md`](docs/api-saude.md). |
-| **Tailscale** | 8022, 7681 e 8080 | SSH, Web Shell e API fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
+| **Assistente de voz** | 8081 | Página para ensinar a palavra e os comandos, treinar e ligar a escuta. Veja [`docs/assistente-de-voz.md`](docs/assistente-de-voz.md). |
+| **Tailscale** | 8022, 7681, 8080 e 8081 | Os mesmos acessos fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
 | **Túnel Cloudflare** | nenhuma no roteador | Web Shell em qualquer navegador, por HTTPS. Alternativa ao Tailscale, desligada por padrão. |
 | **scrcpy** | 5555 | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
 
@@ -129,8 +134,8 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 
 São quatro níveis, e cada um cobre a falha do anterior:
 
-1. **Watchdog, a cada 30 s:** sobe de novo o `sshd`, o `ttyd`, a API ou o `cloudflared` quando um deles cai.
-2. **Guardião, a cada 15 s:** religa o watchdog, desfaz a restrição de segundo plano e recria o serviço do Termux.
+1. **Watchdog, a cada 30 s:** sobe de novo o `sshd`, o `ttyd`, a API, a assistente de voz ou o `cloudflared` quando um deles cai.
+2. **Guardião, a cada 15 s:** religa o watchdog, desfaz a restrição de segundo plano, recria o serviço do Termux e libera o microfone quando o Android o silencia.
 3. **O próprio celular, no boot e a cada 15 min:** o `start-guard.sh` religa o guardião pelo Shizuku ou, se ele não estiver ativo, pelo ADB local.
 4. **PC, a cada 1 h:** a tarefa agendada testa a porta 8022 e, se ela não responder, reinstala e inicia o guardião por ADB.
 
@@ -155,6 +160,7 @@ sequenceDiagram
 | Um serviço cai | Só ele fica fora, por até 30 s | Watchdog |
 | O Android encerra o Termux | Nenhum: os serviços continuam | Guardião recria o app em até 15 s |
 | O watchdog morre | Os serviços seguem, sem vigia | Guardião, em até 15 s |
+| O Android silencia o microfone | A assistente deixa de ouvir | Guardião, que mostra o Termux na tela por alguns segundos |
 | O `adbd` reinicia | Guardião e serviços caem juntos | `start-guard.sh`; levou cerca de 1 min e meio no teste |
 | O celular reinicia | Tudo cai | PC pelo cabo USB, em até 1 h, ou na hora com `religar-moto-server.ps1` |
 
@@ -172,10 +178,14 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | 9 min com a tela apagada, lendo a API pelo Tailscale | 18 de 18 leituras completas, mesmo com o Termux:API encerrado uma vez |
 | Testes automatizados da API, no próprio celular | 15 de 15 |
 | Matar a API com `kill -9` | De volta em 28 s; o watchdog confere a cada 30 s |
+| Matar a assistente de voz com `kill -9` | De volta em 24 s, com a configuração mantida |
+| Palavra e comando em voz sintética, no aparelho, com microfone e TV de mentira | 24 de 24 entendidos, e a TV recebeu exatamente os pedidos esperados |
+| Testes automatizados da assistente, no PC | 34 de 34 |
+| Aviso de microfone silenciado, simulado, com a tela apagada e com ela acesa | O guardião mostrou o Termux uma vez e deixou a tela como estava |
 | Sensor de bateria travado, simulado no aparelho | A API respondeu em 10 s com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
 
-Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados, menos o `publicar-api.ps1`, que foi usado de verdade.
+Os scripts do celular publicados aqui são os mesmos que rodam no aparelho. O watchdog passou a ler a configuração de um arquivo depois dos testes de queda, e a troca foi feita com os serviços no ar, sem interrupção. Os scripts do PC foram conferidos com comandos simulados, menos o `publicar-api.ps1` e o `publicar-voz.ps1`, que foram usados de verdade.
 
 ---
 
@@ -211,13 +221,15 @@ moto-g35-miniserver/
 ├── android/
 │   └── moto-guard.sh               # Guardião, em /data/local/tmp
 ├── api/                            # API de saúde, em Rust
+├── voz/                            # Assistente de voz, em Rust
 ├── termux/                         # Vai para ~/ no Termux
 │   ├── boot/                       # Vai para ~/.termux/boot/
 │   │   ├── start-guard.sh          # Religa o guardião por Shizuku ou ADB local
 │   │   └── start-server.sh         # Sobe o watchdog no boot
 │   ├── guard-job.sh                # Chamado pelo agendador do Android
 │   ├── guard-start.sh              # Inicia o watchdog fora do app
-│   ├── server-watchdog.sh          # Mantém sshd, ttyd, API e cloudflared no ar
+│   ├── microfone.c                 # Lê o microfone; é compilado no próprio celular
+│   ├── server-watchdog.sh          # Mantém os serviços no ar
 │   ├── start-remote-shells.sh      # Inicia o watchdog, se estiver parado
 │   ├── status-remote.sh            # Mostra o estado dos serviços
 │   └── ubuntu.sh                   # Atalho para entrar no Ubuntu
@@ -228,6 +240,7 @@ moto-g35-miniserver/
 │   ├── conectar-moto-server.ps1    # SSH pelo cabo USB ou pelo Wi-Fi
 │   ├── gerenciar-shell-remoto.ps1  # Estado, reinício e senha do Web Shell
 │   ├── publicar-api.ps1            # Testa, compila e publica a API no celular
+│   ├── publicar-voz.ps1            # O mesmo para a assistente de voz
 │   └── config.ps1                  # Lê config/miniserver.env
 ├── config/
 │   ├── miniserver.env.example      # Única fonte de configuração
@@ -235,6 +248,7 @@ moto-g35-miniserver/
 └── docs/
     ├── instalacao.md
     ├── api-saude.md
+    ├── assistente-de-voz.md
     ├── diagnostico.md
     └── controle-total-lan.md
 ```
@@ -245,7 +259,7 @@ No Ubuntu, as aplicações ficam em uma árvore que espelha a do meu laboratóri
 
 ```text
 ~/AILaboratorio/
-├── Programas/     apis, bots, sites
+├── Programas/     apis, bots, sites, voz
 ├── Jogos/         minecraft
 ├── Hardware/      cópia de consulta dos scripts do guardião
 ├── Otimizacoes/   ajustes de JVM, swap e limites
@@ -272,7 +286,7 @@ Copy-Item config\miniserver.env.example config\miniserver.env   # preencha com o
 
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API|VOZ)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ```
 
@@ -292,7 +306,8 @@ powershell -ExecutionPolicy Bypass -File pc\religar-moto-server.ps1
 | Entrar no Termux | `ssh moto-host` |
 | Ver o estado dos serviços | `pc\gerenciar-shell-remoto.ps1` |
 | Ver bateria, temperatura e memória | `curl.exe http://192.0.2.10:8080/saude`, com o IP do celular |
-| Publicar uma versão nova da API | `pc\publicar-api.ps1` |
+| Ensinar e ligar a assistente de voz | `http://192.0.2.10:8081` no navegador, com o IP do celular |
+| Publicar uma versão nova da API ou da assistente | `pc\publicar-api.ps1` ou `pc\publicar-voz.ps1` |
 | Reiniciar Web Shell e túnel | `pc\gerenciar-shell-remoto.ps1 -Reiniciar` |
 | Trocar a senha do Web Shell | `pc\gerenciar-shell-remoto.ps1 -NovaSenha` |
 | Religar tudo após um reinício | `pc\religar-moto-server.ps1` |
@@ -305,7 +320,8 @@ O comando de estado mostra, por exemplo:
 OK: sshd (PID 8894)
 OK: ttyd (PID 8897)
 OFF: cloudflared
-OK: API de saude (PID 23407)
+OK: miniserver-api (PID 23407)
+OK: miniserver-voz (PID 31326)
 OK: server-watchdog.sh (PID 23071)
 ```
 
@@ -319,6 +335,7 @@ OK: server-watchdog.sh (PID 23071)
 | `proot-distro` em vez de Docker ou `chroot` | Funciona sem root | Chamadas de sistema mais lentas e nenhum isolamento real |
 | Watchdog em laço de shell | Não há `systemd` dentro do proot | Supervisão simples, sem ordem de partida nem dependências |
 | API de saúde em Rust, no lugar de Java | A memória caiu de cerca de 90 para 5 MB, contando o proot | Sai do Java, minha linguagem principal |
+| Assistente que reconhece comandos gravados, em vez de transcrever a fala | Treina e funciona no próprio celular, sem nuvem e com menos de 10 MB de memória | Só entende o que foi ensinado |
 | Heartbeat e PID em arquivo | Os scripts podem rodar várias vezes sem duplicar o guardião | A parada do guardião é notada em até 2 min pelo laço do app, ou em até 15 min pelo job |
 | Um único `.env` para PC e celular | Nenhum dado real no Git e nenhum valor repetido no código | É preciso reenviar os valores ao celular quando eles mudam |
 | `sshd` independente da configuração | Um erro no `.env` não tranca o acesso ao servidor | Nenhum relevante |
@@ -331,6 +348,7 @@ OK: server-watchdog.sh (PID 23071)
 - **Senha do Web Shell só no celular.** Ela fica em `~/.ttyd_pass`, com modo 600. Na rede local o Web Shell usa HTTP sem TLS, então prefira o SSH.
 - **Acesso externo por rede privada.** Pelo Tailscale, só os aparelhos da minha conta chegam ao servidor.
 - **API sem senha, só de leitura.** Quem está na rede local ou no Tailscale consegue ver a bateria e a memória. Ela não passa pelo túnel público.
+- **Assistente de voz sem senha.** Quem está na rede local ou no Tailscale consegue ligar a escuta e comandar a TV. O som não sai do celular, e a página não devolve as gravações.
 - **Túnel público desligado por padrão.** Com `MINISERVER_TUNNEL=1`, um terminal fica exposto à internet, protegido apenas por essa senha.
 - **ADB por Wi-Fi só em rede confiável.** A porta 5555 exige uma chave autorizada no aparelho, mas fica visível para a rede.
 - **Termux depurável.** Quem tiver acesso ADB ao aparelho consegue agir como o Termux. É o preço do `run-as`.
@@ -343,7 +361,8 @@ OK: server-watchdog.sh (PID 23071)
 - Depois de um reinício, o retorno automático depende do cabo USB e do PC ligado.
 - Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
 - Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
-- Com a API no ar e o servidor ocioso, sobra cerca de 1,3 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
+- Com a API e a assistente no ar e o servidor ocioso, sobra cerca de 1,2 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
+- A assistente de voz falha mais com a TV alta: com voz e TV no mesmo volume, acordou em 4 de cada 10 tentativas.
 - Não há Docker, `systemd` nem portas abaixo de 1024.
 - No Ubuntu, `uptime`, `top` e a carga do sistema mostram valores fixos criados pelo proot. A memória é real.
 - Os testes cobrem minutos, não semanas. A estabilidade de longo prazo ainda não foi medida.
@@ -355,6 +374,7 @@ OK: server-watchdog.sh (PID 23071)
 ## Próximos passos
 
 - [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
+- [ ] Testar a assistente de voz com voz e TV de verdade
 - [ ] Guardar o histórico da API de saúde em um banco
 - [ ] Medir a estabilidade por semanas
 

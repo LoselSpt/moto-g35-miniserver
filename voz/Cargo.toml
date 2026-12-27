@@ -1,0 +1,33 @@
+[package]
+name = "miniserver-voz"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Assistente de voz do mini server: acorda com uma palavra, aprende com a sua voz e comanda uma TV Roku"
+license = "MIT"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+fastrand = "2"
+hound = "3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true
+
+# Sem otimização, as contas do treino deixariam os testes lentos demais.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"

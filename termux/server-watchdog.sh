@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Mantem sshd, Web Shell (ttyd), API de saude e tunel no ar: confere a cada 30 s e sobe o que tiver caido.
+# Mantem sshd, Web Shell (ttyd), API de saude, assistente de voz e tunel no ar: confere a cada 30 s e sobe o que tiver caido.
 export PREFIX="/data/data/com.termux/files/usr"
 export HOME="/data/data/com.termux/files/home"
 export PATH="$PREFIX/bin:$PATH"
@@ -9,6 +9,13 @@ export PATH="$PREFIX/bin:$PATH"
 
 echo $$ > "$HOME/.watchdog.pid"
 termux-wake-lock 2>/dev/null || true
+
+# Sobe um programa do Ubuntu, se o caminho dele estiver na configuracao e ele nao estiver rodando.
+no_ubuntu() {
+  [ -n "${MINISERVER_USER:-}" ] && [ -n "$1" ] || return
+  pgrep -f "^[^ ]*/${1##*/}\$" >/dev/null 2>&1 && return
+  nohup "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- "$1" > "$HOME/$2.log" 2>&1 </dev/null &
+}
 
 while true; do
   if ! pgrep -x sshd >/dev/null 2>&1; then
@@ -24,10 +31,8 @@ while true; do
     unset PASS
   fi
 
-  if [ -n "${MINISERVER_USER:-}" ] && [ -n "${MINISERVER_API:-}" ] && ! pgrep -f '^[^ ]*/miniserver-api$' >/dev/null 2>&1; then
-    nohup "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- "$MINISERVER_API" \
-      > "$HOME/api.log" 2>&1 </dev/null &
-  fi
+  no_ubuntu "${MINISERVER_API:-}" api
+  no_ubuntu "${MINISERVER_VOZ:-}" voz
 
   if [ "${MINISERVER_TUNNEL:-0}" = 1 ] && ! pgrep -x cloudflared >/dev/null 2>&1; then
     rm -f "$HOME/cloudflared.log"

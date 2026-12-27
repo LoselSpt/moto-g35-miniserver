@@ -19,11 +19,13 @@ for p in sshd ttyd cloudflared; do
     echo "OFF: $p"
   fi
 done
-if pid="$(pgrep -f '^[^ ]*/miniserver-api$')"; then
-  echo "OK: API de saude (PID $pid)"
-else
-  echo "OFF: API de saude"
-fi
+for p in miniserver-api miniserver-voz; do
+  if pid="$(pgrep -f "^[^ ]*/$p\$")"; then
+    echo "OK: $p (PID $pid)"
+  else
+    echo "OFF: $p"
+  fi
+done
 if [ -f "$HOME/.watchdog.pid" ] && kill -0 "$(cat "$HOME/.watchdog.pid")" 2>/dev/null; then
   echo "OK: server-watchdog.sh (PID $(cat "$HOME/.watchdog.pid"))"
 else
@@ -36,6 +38,9 @@ echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:7681"
 echo "--- API de saude ---"
 # A primeira leitura da bateria leva de 2 a 3 s.
 if curl -sf -m 15 http://127.0.0.1:8080/saude; then echo; else echo "Sem resposta"; fi
+
+echo "--- Assistente de voz ---"
+echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:8081"
 
 echo "--- Tunel Cloudflare ---"
 if pgrep -x cloudflared >/dev/null 2>&1; then

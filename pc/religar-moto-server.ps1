@@ -29,6 +29,8 @@ Write-Host "Moto G35: $serial"
 & $adb -s $serial push $guardStart $motoGuard /data/local/tmp/ | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host 'Falha ao copiar os scripts.'; exit 1 }
 & $adb -s $serial shell 'cat /data/local/tmp/guard-start.sh | run-as com.termux sh -c ''cat > files/home/guard-start.sh && chmod 700 files/home/guard-start.sh'''
+# Troca o guardiao que estiver rodando. Ele so sai quando termina a pausa em que esta, em ate 15 s. Os servicos nao param.
+& $adb -s $serial shell 'G=$(cat /data/local/tmp/moto-guard.pid 2>/dev/null); if grep -qs moto-guard /proc/$G/cmdline; then kill $G; i=0; while [ -d /proc/$G ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done; fi'
 & $adb -s $serial shell '(setsid nohup sh /data/local/tmp/moto-guard.sh >/dev/null 2>&1 </dev/null &)'
 
 $ok = $false

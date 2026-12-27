@@ -1,0 +1,354 @@
+//! Comanda uma TV Roku pela rede de casa, com o External Control Protocol (ECP) dela.
+
+use std::fmt;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::body::Bytes;
+use hyper::header::HOST;
+use hyper::{Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::{sleep, timeout};
+
+pub const PORTA: u16 = 8060;
+const LIMITE: Duration = Duration::from_secs(4);
+const TAMANHO_MAXIMO: usize = 256 * 1024;
+/// Botões repetidos sem pausa se perdem.
+const ENTRE_TOQUES: Duration = Duration::from_millis(150);
+const MAXIMO_DE_TOQUES: u8 = 20;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "lowercase")]
+pub enum Acao {
+    Abrir { app: App },
+    Tecla { tecla: Tecla, vezes: u8 },
+}
+
+/// Botões do controle. Os nomes são os que a TV espera.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Tecla {
+    Home,
+    Back,
+    Select,
+    Up,
+    Down,
+    Left,
+    Right,
+    Play,
+    Rev,
+    Fwd,
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    PowerOn,
+    PowerOff,
+    InputTuner,
+    InputHDMI1,
+    InputHDMI2,
+    InputHDMI3,
+}
+
+/// Código de um aplicativo da TV. Como vai no endereço do pedido, só aceita letras, números e pontos.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct App(String);
+
+impl TryFrom<String> for App {
+    type Error = &'static str;
+
+    fn try_from(codigo: String) -> Result<Self, Self::Error> {
+        let valido = |letra: char| letra.is_ascii_alphanumeric() || letra == '.';
+        if codigo.is_empty() || codigo.len() > 40 || !codigo.chars().all(valido) {
+            return Err("código de aplicativo inválido");
+        }
+        Ok(Self(codigo))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Erro {
+    SemResposta,
+    Recusou,
+    Estranha(StatusCode),
+}
+
+impl fmt::Display for Erro {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SemResposta => f.write_str("a TV não respondeu"),
+            Self::Recusou => f.write_str(
+                "a TV recusou: o controle por aplicativos está limitado nas configurações dela",
+            ),
+            Self::Estranha(codigo) => write!(f, "a TV respondeu {codigo}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Situacao {
+    pub modelo: String,
+    pub ligada: bool,
+    /// Quando limitado, a TV recusa parte dos comandos.
+    pub limitada: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Aplicativo {
+    pub app: String,
+    pub nome: String,
+}
+
+/// Uma TV em um endereço da rede.
+#[derive(Clone, Copy)]
+pub struct Tv(pub SocketAddr);
+
+impl Tv {
+    pub fn em(ip: Ipv4Addr) -> Self {
+        Self((ip, PORTA).into())
+    }
+
+    pub async fn executar(self, acao: &Acao) -> Result<(), Erro> {
+        match acao {
+            Acao::Abrir { app } => self
+                .pedir(Method::POST, &format!("/launch/{}", app.0))
+                .await
+                .map(drop),
+            Acao::Tecla { tecla, vezes } => {
+                for vez in 0..(*vezes).clamp(1, MAXIMO_DE_TOQUES) {
+                    if vez > 0 {
+                        sleep(ENTRE_TOQUES).await;
+                    }
+                    self.pedir(Method::POST, &format!("/keypress/{tecla:?}"))
+                        .await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn situacao(self) -> Result<Situacao, Erro> {
+        let ficha = self.pedir(Method::GET, "/query/device-info").await?;
+        let campo = |nome: &str| {
+            entre(&ficha, &format!("<{nome}>"), &format!("</{nome}>")).map(|(valor, _)| valor)
+        };
+        Ok(Situacao {
+            modelo: campo("model-name").map(sem_codigos).unwrap_or_default(),
+            ligada: campo("power-mode") == Some("PowerOn"),
+            limitada: campo("ecp-setting-mode") == Some("limited"),
+        })
+    }
+
+    pub async fn aplicativos(self) -> Result<Vec<Aplicativo>, Erro> {
+        let lista = self.pedir(Method::GET, "/query/apps").await?;
+        let mut resto = lista.as_str();
+        let mut aplicativos = Vec::new();
+        while let Some((item, depois)) = entre(resto, "<app ", "</app>") {
+            resto = depois;
+            if let (Some((app, _)), Some((_, nome))) =
+                (entre(item, "id=\"", "\""), item.split_once('>'))
+            {
+                aplicativos.push(Aplicativo {
+                    app: app.to_owned(),
+                    nome: sem_codigos(nome),
+                });
+            }
+        }
+        Ok(aplicativos)
+    }
+
+    async fn pedir(self, metodo: Method, caminho: &str) -> Result<String, Erro> {
+        let conversa = async {
+            let conexao = TokioIo::new(TcpStream::connect(self.0).await.ok()?);
+            let (mut envio, conexao) = hyper::client::conn::http1::handshake(conexao).await.ok()?;
+            tokio::spawn(conexao);
+            let pedido = Request::builder()
+                .method(metodo)
+                .uri(caminho)
+                .header(HOST, self.0.to_string());
+            let resposta = envio
+                .send_request(pedido.body(Empty::<Bytes>::new()).ok()?)
+                .await
+                .ok()?;
+            let codigo = resposta.status();
+            let corpo = Limited::new(resposta.into_body(), TAMANHO_MAXIMO)
+                .collect()
+                .await
+                .ok()?
+                .to_bytes();
+            Some((codigo, String::from_utf8_lossy(&corpo).into_owned()))
+        };
+        match timeout(LIMITE, conversa).await {
+            Ok(Some((codigo, corpo))) if codigo.is_success() => Ok(corpo),
+            Ok(Some((StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED, _))) => Err(Erro::Recusou),
+            Ok(Some((codigo, _))) => Err(Erro::Estranha(codigo)),
+            Ok(None) | Err(_) => Err(Erro::SemResposta),
+        }
+    }
+}
+
+/// O texto entre duas marcas e o que vem depois dele.
+fn entre<'a>(texto: &'a str, antes: &str, depois: &str) -> Option<(&'a str, &'a str)> {
+    texto.split_once(antes)?.1.split_once(depois)
+}
+
+fn sem_codigos(texto: &str) -> String {
+    let trocas = [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ];
+    trocas
+        .iter()
+        .fold(texto.to_owned(), |texto, (codigo, letra)| {
+            texto.replace(codigo, letra)
+        })
+}
+
+/// Pergunta na rede de casa quem é uma TV Roku e devolve o endereço da primeira que responder.
+pub async fn procurar() -> io::Result<Option<Ipv4Addr>> {
+    const GRUPO: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 1900);
+    const PERGUNTA: &str = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: roku:ecp\r\n\r\n";
+
+    let rede = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    // O Wi-Fi pode perder um dos avisos.
+    for _ in 0..2 {
+        rede.send_to(PERGUNTA.as_bytes(), GRUPO).await?;
+    }
+    let resposta = async {
+        let mut dados = [0; 1500];
+        loop {
+            let (tamanho, quem) = rede.recv_from(&mut dados).await?;
+            let texto = String::from_utf8_lossy(&dados[..tamanho]).to_lowercase();
+            if let SocketAddr::V4(quem) = quem
+                && texto.contains("roku:ecp")
+                && de_casa(*quem.ip())
+            {
+                return Ok(*quem.ip());
+            }
+        }
+    };
+    timeout(LIMITE, resposta).await.ok().transpose()
+}
+
+/// Só endereços de rede doméstica valem como TV, para o serviço não virar ponte para outros lugares.
+pub fn de_casa(ip: Ipv4Addr) -> bool {
+    ip.is_private()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type Pedidos = Arc<Mutex<Vec<String>>>;
+
+    /// Uma TV de mentira, que anota os pedidos e responde sempre igual.
+    async fn tv_de_teste(resposta: &'static str) -> (Tv, Pedidos) {
+        let rede = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let tv = Tv(rede.local_addr().unwrap());
+        let pedidos = Pedidos::default();
+        let anotados = pedidos.clone();
+        tokio::spawn(async move {
+            while let Ok((mut conexao, _)) = rede.accept().await {
+                let mut dados = [0; 2048];
+                let tamanho = conexao.read(&mut dados).await.unwrap();
+                let pedido = String::from_utf8_lossy(&dados[..tamanho]).into_owned();
+                anotados
+                    .lock()
+                    .unwrap()
+                    .push(pedido.lines().next().unwrap_or_default().to_owned());
+                conexao.write_all(resposta.as_bytes()).await.unwrap();
+            }
+        });
+        (tv, pedidos)
+    }
+
+    #[tokio::test]
+    async fn aperta_os_botoes_e_abre_aplicativos() {
+        let (tv, pedidos) = tv_de_teste("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+        tv.executar(&Acao::Tecla {
+            tecla: Tecla::VolumeUp,
+            vezes: 2,
+        })
+        .await
+        .unwrap();
+        tv.executar(&Acao::Abrir {
+            app: App::try_from("12".to_owned()).unwrap(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *pedidos.lock().unwrap(),
+            [
+                "POST /keypress/VolumeUp HTTP/1.1",
+                "POST /keypress/VolumeUp HTTP/1.1",
+                "POST /launch/12 HTTP/1.1"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn le_a_situacao_e_os_aplicativos() {
+        let (tv, _) = tv_de_teste(concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            "<device-info><model-name>Sala &amp; TV</model-name><power-mode>PowerOn</power-mode>",
+            "<ecp-setting-mode>limited</ecp-setting-mode>",
+            "<app id=\"12\" type=\"appl\" version=\"5.1\">Netflix</app>\n<app id=\"837\">You&amp;Tube</app></device-info>",
+        ))
+        .await;
+        assert_eq!(
+            tv.situacao().await.unwrap(),
+            Situacao {
+                modelo: "Sala & TV".into(),
+                ligada: true,
+                limitada: true
+            }
+        );
+        let nomes: Vec<_> = tv
+            .aplicativos()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|app| (app.app, app.nome))
+            .collect();
+        assert_eq!(
+            nomes,
+            [
+                ("12".into(), "Netflix".into()),
+                ("837".into(), "You&Tube".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn explica_quando_a_tv_recusa_ou_some() {
+        let (tv, _) = tv_de_teste("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await;
+        assert_eq!(tv.situacao().await, Err(Erro::Recusou));
+
+        let livre = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert_eq!(Tv(livre).situacao().await, Err(Erro::SemResposta));
+    }
+
+    #[test]
+    fn recusa_acoes_fora_da_lista() {
+        let ler = |texto: &str| serde_json::from_str::<Acao>(texto);
+        assert!(ler(r#"{"tipo":"tecla","tecla":"VolumeUp","vezes":3}"#).is_ok());
+        assert!(ler(r#"{"tipo":"abrir","app":"tvinput.hdmi1"}"#).is_ok());
+        assert!(ler(r#"{"tipo":"tecla","tecla":"Lit_a","vezes":1}"#).is_err());
+        assert!(ler(r#"{"tipo":"abrir","app":"12?x=/../keypress/Home"}"#).is_err());
+        assert!(de_casa(Ipv4Addr::new(192, 168, 0, 9)) && !de_casa(Ipv4Addr::new(8, 8, 8, 8)));
+    }
+}
