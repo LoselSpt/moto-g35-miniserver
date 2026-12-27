@@ -34,7 +34,15 @@ adb install termux-api-app_v0.54.1+github.debug.apk
 adb install termux-boot-app_v0.8.1+github.debug.apk
 ```
 
-Abra o Termux e o Termux:Boot uma vez, para que o Android libere a execução no boot. Como o celular vai ficar sempre na tomada, ative também a proteção de carga da bateria em 80%.
+Abra o Termux e o Termux:Boot uma vez, para que o Android libere a execução no boot.
+
+Como o celular vai ficar sempre na tomada, limite a carga a 80%. Neste aparelho a opção não aparece no menu de bateria, mas a tela abre por este comando:
+
+```powershell
+adb shell am start -a android.settings.ADAPTIVE_BATTERY_OPTIMISED_CHARGING_ENABLED
+```
+
+Ligue **Usar a Proteção contra sobrecarga**. Uma vez por semana, o Android ainda carrega até 100% para calibrar a bateria.
 
 ## 3. Afrouxar os limites do Android
 
@@ -99,12 +107,12 @@ proot-distro login ubuntu --user usuario -- bash -c \
 ```powershell
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API_JAR)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ssh moto-host 'chmod 600 ~/miniserver.env; chmod 700 ~/*.sh ~/.termux/boot/*.sh'
 ```
 
-O celular só precisa dessas três linhas da configuração; a chave e o caminho do `adb` ficam no PC.
+O celular só precisa dessas quatro linhas da configuração; a chave e o caminho do `adb` ficam no PC.
 
 Se a execução de scripts estiver bloqueada no PowerShell, libere só na janela atual e defina a senha do Web Shell:
 
@@ -209,10 +217,14 @@ kill "$(cat ~/.watchdog.pid)"   # o guardião sobe o watchdog de novo, já com o
 
 O `status-remote.sh` mostra o endereço. Para desligar, volte o valor para `0`, repita o `kill` e rode `pkill -x cloudflared`.
 
-## 12. Conferir
+## 12. API de saúde (opcional)
+
+Uma API em Java 17 e Spring Boot 3 informa bateria, temperatura e memória do celular. Para publicar, siga [`api-saude.md`](api-saude.md#publicar).
+
+## 13. Conferir
 
 ```powershell
 .\pc\gerenciar-shell-remoto.ps1
 ```
 
-`sshd`, `ttyd` e `server-watchdog.sh` devem aparecer como `OK`. O `cloudflared` só aparece ligado com `MINISERVER_TUNNEL=1`.
+`sshd`, `ttyd` e `server-watchdog.sh` devem aparecer como `OK`. O `cloudflared` só aparece ligado com `MINISERVER_TUNNEL=1`, e a API, depois do passo 12.

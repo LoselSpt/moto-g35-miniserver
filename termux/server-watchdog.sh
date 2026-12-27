@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Mantem sshd, Web Shell (ttyd) e tunel no ar: confere a cada 30 s e sobe o que tiver caido.
+# Mantem sshd, Web Shell (ttyd), API de saude e tunel no ar: confere a cada 30 s e sobe o que tiver caido.
 export PREFIX="/data/data/com.termux/files/usr"
 export HOME="/data/data/com.termux/files/home"
 export PATH="$PREFIX/bin:$PATH"
@@ -22,6 +22,12 @@ while true; do
       "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- tmux new-session -A -s main \
       > "$HOME/ttyd.log" 2>&1 </dev/null &
     unset PASS
+  fi
+
+  if [ -n "${MINISERVER_USER:-}" ] && [ -n "${MINISERVER_API_JAR:-}" ] && ! pgrep -f '^java .*miniserver-api\.jar' >/dev/null 2>&1; then
+    nohup "$PREFIX/bin/proot-distro" login ubuntu --user "$MINISERVER_USER" -- \
+      java -Xmx96m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -jar "$MINISERVER_API_JAR" \
+      > "$HOME/api.log" 2>&1 </dev/null &
   fi
 
   if [ "${MINISERVER_TUNNEL:-0}" = 1 ] && ! pgrep -x cloudflared >/dev/null 2>&1; then
