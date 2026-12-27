@@ -1,0 +1,4 @@
+# Na primeira compilação, o rustup instala o alvo do celular e pode atualizar o Rust.
+[toolchain]
+channel = "stable"
+targets = ["aarch64-unknown-linux-musl"]

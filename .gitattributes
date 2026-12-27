@@ -1,4 +1,2 @@
 # Os scripts .sh rodam no Android e no Termux: com CRLF, o shebang quebra.
 * text=auto eol=lf
-# Já o .cmd do Maven roda no Windows e precisa de CRLF.
-*.cmd text eol=crlf

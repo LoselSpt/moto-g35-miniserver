@@ -19,7 +19,7 @@ for p in sshd ttyd cloudflared; do
     echo "OFF: $p"
   fi
 done
-if pid="$(pgrep -f '^java .*miniserver-api\.jar')"; then
+if pid="$(pgrep -f '^[^ ]*/miniserver-api$')"; then
   echo "OK: API de saude (PID $pid)"
 else
   echo "OFF: API de saude"

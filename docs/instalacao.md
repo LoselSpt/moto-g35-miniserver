@@ -107,7 +107,7 @@ proot-distro login ubuntu --user usuario -- bash -c \
 ```powershell
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API_JAR)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ssh moto-host 'chmod 600 ~/miniserver.env; chmod 700 ~/*.sh ~/.termux/boot/*.sh'
 ```
@@ -219,7 +219,7 @@ O `status-remote.sh` mostra o endereço. Para desligar, volte o valor para `0`, 
 
 ## 12. API de saúde (opcional)
 
-Uma API em Java 17 e Spring Boot 3 informa bateria, temperatura e memória do celular. Para publicar, siga [`api-saude.md`](api-saude.md#publicar).
+Uma API em Rust informa bateria, temperatura e memória do celular. Para publicar, siga [`api-saude.md`](api-saude.md#publicar).
 
 ## 13. Conferir
 
