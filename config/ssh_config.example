@@ -1,0 +1,23 @@
+# Copie estes blocos para ~/.ssh/config e troque o IP, o usuário e a chave.
+
+# Entra direto no Ubuntu, em uma sessão tmux que sobrevive a quedas de conexão.
+Host moto
+    HostName 192.0.2.10
+    Port 8022
+    User usuario
+    IdentityFile ~/.ssh/id_ed25519_miniserver
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+    RequestTTY yes
+    RemoteCommand proot-distro login ubuntu --user usuario -- tmux new-session -A -s main
+
+# Entra no Termux. Os scripts do PC usam este atalho.
+Host moto-host
+    HostName 192.0.2.10
+    Port 8022
+    User usuario
+    IdentityFile ~/.ssh/id_ed25519_miniserver
+    IdentitiesOnly yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3

@@ -1,0 +1,2 @@
+# Os scripts .sh rodam no Android e no Termux: com CRLF, o shebang quebra.
+* text=auto eol=lf

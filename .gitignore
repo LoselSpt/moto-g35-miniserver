@@ -1,0 +1,9 @@
+# Configuração real e credenciais
+*.env
+.ttyd_pass
+id_*
+*.pem
+*.key
+
+# Logs
+*.log
