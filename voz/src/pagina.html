@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Assistente de voz</title>
+<style>
+  /* Cor só para dizer o que o microfone está fazendo. */
+  :root {
+    --fundo: #f1f3f4; --campo: #ffffff; --tinta: #14181b; --suave: #55606a; --linha: #ccd3d8;
+    --ouvindo: #18774a; --gravando: #bd2129; --sobre: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fundo: #101416; --campo: #1a2023; --tinta: #e8edf0; --suave: #9ba7af; --linha: #313a3f;
+      --ouvindo: #5ccf93; --gravando: #ff8a8a; --sobre: #101416;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fundo); color: var(--tinta); font: 1rem/1.5 system-ui, sans-serif; --estado: var(--suave); }
+  body.ouvindo { --estado: var(--ouvindo); }
+  body.gravando { --estado: var(--gravando); }
+  main, .topo > div:first-child { max-width: 40rem; margin: 0 auto; padding: 0 1rem; }
+  main { padding-bottom: 14rem; }
+
+  .topo { position: sticky; top: 0; z-index: 1; background: var(--fundo); }
+  .topo > div:first-child { display: flex; gap: .625rem; align-items: center; min-height: 4rem; }
+  .luz { flex: none; width: .75rem; height: .75rem; border-radius: 50%; background: var(--estado); }
+  #situacao { flex: 1; min-width: 0; font-weight: 600; }
+  .volume { height: 3px; background: var(--linha); }
+  .volume > div { height: 100%; width: 0; background: var(--estado); transition: width .15s linear; }
+
+  h1 { font-size: 2.5rem; line-height: 1.1; letter-spacing: -.02em; margin: 1.5rem 0 .5rem; overflow-wrap: anywhere; }
+  h2 { font-size: 1.25rem; line-height: 1.3; margin: 0 0 .25rem; }
+  h3 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+  p { margin: 0 0 .75rem; }
+  section { border-top: 1px solid var(--linha); padding: 1.5rem 0; margin-top: 1rem; }
+  .suave { color: var(--suave); }
+  .aviso { border-left: 4px solid var(--gravando); padding: .25rem 0 .25rem .75rem; margin: 1rem 0; }
+  .aviso p:last-child { margin: 0; }
+
+  button, select, input[type=text] {
+    font: inherit; color: inherit; min-height: 2.75rem; padding: .5rem 1rem; border: 1px solid var(--linha); border-radius: .5rem;
+    background: var(--campo);
+  }
+  button { font-weight: 600; cursor: pointer; }
+  button.principal { background: var(--tinta); border-color: var(--tinta); color: var(--fundo); }
+  button.discreto { border-color: transparent; background: none; color: var(--suave); font-weight: 500; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid var(--ouvindo); outline-offset: 2px; }
+  input[type=text], select, input[type=range] { width: 100%; }
+  input[type=range] { height: 2.75rem; accent-color: var(--tinta); }
+  label { display: block; font-weight: 600; margin-bottom: .25rem; }
+  .linha { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .campos { display: grid; gap: .75rem; margin-bottom: .75rem; }
+  @media (min-width: 34rem) { .campos { grid-template-columns: 1fr 1fr; } }
+  .extremos { display: flex; justify-content: space-between; gap: 1rem; font-size: .875rem; color: var(--suave); }
+  progress { width: 100%; height: .5rem; accent-color: var(--tinta); }
+
+  .marcas { display: flex; flex-wrap: wrap; gap: .375rem; margin: .75rem 0; padding: 0; list-style: none; }
+  .marcas button, .vaga { min-width: 3.25rem; padding: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .vaga { height: 2.75rem; border: 1px dashed var(--linha); border-radius: .5rem; }
+  .lista { margin: .5rem 0 1rem; padding: 0; list-style: none; }
+  .lista > li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .75rem 0; border-top: 1px solid var(--linha); }
+  .lista .nome { flex: 1 1 13rem; min-width: 0; overflow-wrap: anywhere; }
+  .lista .suave { font-size: .875rem; }
+  @media (max-width: 34rem) { .lista .nome { flex-basis: 100%; } }
+
+  #palco {
+    position: fixed; inset: auto 0 0; z-index: 2; padding: 1rem 1rem max(1rem, env(safe-area-inset-bottom)); text-align: center;
+    background: var(--campo); border-top: 4px solid var(--estado);
+  }
+  body.gravando #palco { background: var(--gravando); color: var(--sobre); }
+  #palco strong { display: block; font-size: 2rem; line-height: 1.15; margin: .125rem 0; overflow-wrap: anywhere; }
+  #palco p { min-height: 1.5rem; }
+  #palco button { background: transparent; border-color: currentColor; }
+
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { .volume > div { transition: none; } }
+</style>
+</head>
+<body>
+<header class="topo">
+  <div>
+    <span class="luz" aria-hidden="true"></span>
+    <span id="situacao" role="status">Conectando…</span>
+    <button id="chave" type="button" disabled>Ligar a escuta</button>
+  </div>
+  <div class="volume" aria-hidden="true"><div id="volume"></div></div>
+</header>
+
+<main>
+  <h1 id="nome">Assistente de voz</h1>
+  <p class="suave">Diga a palavra e, logo depois, o comando. Tudo é ouvido e entendido dentro do próprio celular.</p>
+  <p id="problema" class="aviso" role="alert" hidden></p>
+  <p id="recado" class="aviso" role="alert" hidden></p>
+
+  <section id="ultimas" hidden>
+    <h2>Últimas vezes que acordou</h2>
+    <p class="suave">Se ninguém tiver chamado, avise aqui. No próximo treino da palavra, ela aprende a ignorar aquele som.</p>
+    <ul id="eventos" class="lista"></ul>
+  </section>
+
+  <section>
+    <h2>1. A palavra que acorda</h2>
+    <p class="suave">Deixe o celular da assistente no lugar em que ele vai ficar e escolha um momento silencioso. São 12 gravações de 3 segundos, cada uma de um jeito.</p>
+    <label for="palavra">Palavra</label>
+    <input id="palavra" type="text" maxlength="40" autocomplete="off" spellcheck="false">
+    <ul id="gravacoes-palavra" class="marcas"></ul>
+    <div class="linha">
+      <button type="button" data-gravar="palavra">Gravar</button>
+      <button type="button" class="discreto" data-limpar="palavra">Apagar todas</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Palavras parecidas</h2>
+    <p class="suave">Diga palavras que soam parecido e que <strong>não</strong> devem acordar a assistente. Uma vez cada basta.</p>
+    <ul id="gravacoes-parecidas" class="marcas"></ul>
+    <div class="linha">
+      <button type="button" data-gravar="parecidas">Gravar</button>
+      <button type="button" class="discreto" data-limpar="parecidas">Apagar todas</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. O som da sala</h2>
+    <p class="suave">Ligue a TV em algo com bastante conversa e deixe a assistente ouvir, sem dizer a palavra. Ela aprende o que é barulho normal da casa. O som não é gravado: só ficam números que não voltam a ser som.</p>
+    <p id="sala"></p>
+    <div class="linha">
+      <button type="button" data-sala="10">Ouvir 10 min</button>
+      <button type="button" data-sala="30">Ouvir 30 min</button>
+      <button type="button" data-sala="60">Ouvir 1 hora</button>
+      <button type="button" data-sala="0">Parar</button>
+      <button type="button" class="discreto" data-limpar="sala">Apagar o que aprendeu</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>4. Treinar a palavra</h2>
+    <div id="treino-palavra"></div>
+    <div id="caixa-rigor" hidden>
+      <h3><label for="rigor">Sensibilidade</label></h3>
+      <input id="rigor" type="range" min="-3" max="3" step="0.5">
+      <div class="extremos"><span>Acorda com mais facilidade</span><span>Acorda menos sem querer</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>5. Comandos</h2>
+    <p class="suave">Grave cada frase 4 vezes, do jeito que você vai falar. Depois que ela acorda, há 5 segundos para dizer o comando.</p>
+    <ul id="comandos" class="lista"></ul>
+    <p><button id="sugeridos" type="button">Adicionar comandos sugeridos</button></p>
+    <form id="novo">
+      <h3>Novo comando</h3>
+      <div class="campos">
+        <div><label for="frase">Frase</label><input id="frase" type="text" maxlength="40" autocomplete="off" required></div>
+        <div><label for="acao">O que a TV faz</label><select id="acao"></select></div>
+      </div>
+      <button type="submit">Adicionar</button>
+    </form>
+    <h3>Treinar os comandos</h3>
+    <div id="treino-comandos"></div>
+  </section>
+
+  <section>
+    <h2>6. A TV</h2>
+    <p id="tv" role="status">Consultando…</p>
+    <div id="limitada" class="aviso" hidden>
+      <p>O controle por aplicativos está limitado na TV, e ela pode recusar os comandos. Para liberar, use o controle remoto: Configurações, Sistema, Configurações avançadas do sistema, Controle por aplicativos móveis, Acesso à rede. Escolha Permissivo.</p>
+      <p>Com isso, qualquer aparelho da sua rede consegue controlar a TV.</p>
+    </div>
+    <div class="linha">
+      <button type="button" id="procurar">Procurar a TV</button>
+      <button type="button" id="conferir">Conferir de novo</button>
+    </div>
+  </section>
+</main>
+
+<div id="palco" hidden>
+  <div id="palco-titulo" role="status"></div>
+  <strong id="palco-fala"></strong>
+  <p id="palco-detalhe"></p>
+  <button id="parar" type="button">Parar</button>
+</div>
+
+<script>
+'use strict';
+const $ = seletor => document.querySelector(seletor);
+const todos = seletor => document.querySelectorAll(seletor);
+const esperar = tempo => new Promise(pronto => setTimeout(pronto, tempo));
+const tecla = (nome, vezes = 1) => ({ tipo: 'tecla', tecla: nome, vezes });
+
+const META = { palavra: 12, parecidas: 8, comando: 4 };
+const JEITOS = ['do jeito normal', 'mais baixo', 'mais alto', 'mais rápido', 'mais devagar', 'do sofá', 'virado para o lado',
+  'como uma pergunta', 'com animação', 'com preguiça', 'de mais longe', 'do jeito normal'];
+/** De onde saem as sugestões de palavras parecidas com a escolhida. */
+const PALAVRAS = `Pedro cedro quadro azedo zagueiro exagero dezembro padre pedra vidro sogro livro medo dedo Sandro Leandro Alexandre
+  Evandro zebra cobra letra metro centro dentro vento tempo sempre pobre cabra teatro quatro mestre padrão ladrão Adriano computador
+  comprador jogador consumidor cozinha vizinha galinha janela panela canela Marcela Gabriela Daniela deixa queixa ameixa cadeira madeira
+  geladeira assistente presidente paciente diferente jarra garra barra varanda amigo antigo comigo domingo casa caixa faixa mesa sala
+  bola escola sacola viola música médico mágico rápido sábado telefone microfone televisão caminhão avião coração irmão limão sabão
+  obrigado cansado passado mercado Ricardo Eduardo Leonardo Bernardo Fernando quando falando olhando lua rua água Maria bateria padaria
+  alegria dia café você bebê José André aqui abacaxi`.split(/\s+/);
+const APPS = [['12', 'Netflix'], ['837', 'YouTube'], ['13', 'Prime Video'], ['291097', 'Disney+']];
+const BOTOES = [['VolumeUp', 3, 'Aumentar o volume'], ['VolumeDown', 3, 'Abaixar o volume'], ['VolumeMute', 1, 'Tirar ou devolver o som'],
+  ['Play', 1, 'Pausar ou continuar'], ['Home', 1, 'Ir para o início'], ['Back', 1, 'Voltar'], ['Select', 1, 'OK'], ['Up', 1, 'Para cima'],
+  ['Down', 1, 'Para baixo'], ['Left', 1, 'Para a esquerda'], ['Right', 1, 'Para a direita'], ['InputTuner', 1, 'TV aberta'],
+  ['InputHDMI1', 1, 'HDMI 1'], ['InputHDMI2', 1, 'HDMI 2'], ['InputHDMI3', 1, 'HDMI 3'], ['PowerOn', 1, 'Ligar a TV'], ['PowerOff', 1, 'Desligar a TV']];
+const SUGERIDOS = [['abre a Netflix', { tipo: 'abrir', app: '12' }], ['abre o YouTube', { tipo: 'abrir', app: '837' }],
+  ['aumenta o volume', tecla('VolumeUp', 3)], ['abaixa o volume', tecla('VolumeDown', 3)], ['tira o som', tecla('VolumeMute')],
+  ['pausa o vídeo', tecla('Play')], ['volta pro início', tecla('Home')], ['desliga a TV', tecla('PowerOff')]];
+const SITUACAO = { nada: 'Microfone fechado', preparando: 'Abrindo o microfone', gravando: 'Gravando', sala: 'Aprendendo o som da sala',
+  ouvindo: 'Esperando você chamar', comando: 'Ouvindo o comando' };
+
+let estado, aplicativos = APPS, gravando = false;
+const desenhado = {};
+
+/* Conversa com o celular */
+
+async function enviar(caminho, dados) {
+  let resposta;
+  try {
+    resposta = await fetch(caminho, dados === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Miniserver-Voz': '1' }, body: JSON.stringify(dados),
+    });
+  } catch { throw new Error('O celular da assistente não respondeu.'); }
+  const texto = await resposta.text();
+  let corpo = null;
+  try { corpo = texto && JSON.parse(texto); } catch { /* O erro abaixo mostra o texto. */ }
+  if (!resposta.ok) throw new Error(corpo?.erro ?? (texto || 'Algo deu errado.'));
+  return corpo;
+}
+
+function recado(texto) {
+  $('#recado').hidden = !texto;
+  $('#recado').textContent = texto ?? '';
+  if (texto) $('#recado').scrollIntoView({ block: 'center' });
+}
+
+/** Faz um pedido, mostra o erro se houver e atualiza a página. */
+async function fazer(tarefa) {
+  recado();
+  try { await tarefa(); } catch (erro) { recado(erro.message); }
+  await atualizar();
+}
+
+async function atualizar() {
+  try {
+    estado = await enviar('/estado');
+  } catch (erro) {
+    document.body.className = '';
+    $('#situacao').textContent = erro.message;
+    return;
+  }
+  mostrar();
+}
+
+/* Gravação */
+
+function palco(titulo, fala, detalhe) {
+  $('#palco').hidden = false;
+  $('#palco-titulo').textContent = titulo;
+  $('#palco-fala').textContent = fala;
+  $('#palco-detalhe').textContent = detalhe;
+}
+
+const numeros = grupo => (grupo.startsWith('comandos/') ? estado.gravacoes.comandos[grupo.slice(9)] : estado.gravacoes[grupo]) ?? [];
+
+/** Grava até completar a meta. Com a meta completa, grava mais uma. `dica` recebe a vez e devolve o que falar e como. */
+async function gravar(grupo, meta, dica) {
+  if (gravando) return;
+  gravando = true;
+  recado();
+  const total = Math.max(meta, numeros(grupo).length + 1);
+  let falhas = 0;
+  while (gravando && falhas < 3 && numeros(grupo).length < total) {
+    const [fala, detalhe] = dica(numeros(grupo).length);
+    const erro = await gravarUma(grupo, fala, detalhe);
+    falhas = erro ? falhas + 1 : 0;
+    if (erro) palco('Não valeu', fala, erro);
+    await atualizar();
+    await esperar(erro ? 3000 : 900);
+  }
+  gravando = false;
+  if (falhas < 3) $('#palco').hidden = true;
+  mostrar();
+}
+
+/** Devolve o motivo, se a gravação não valer. */
+async function gravarUma(grupo, fala, detalhe) {
+  palco('Prepare-se', fala, detalhe);
+  let resultado = null;
+  enviar('/gravar', { grupo }).then(gravacao => { resultado = { gravacao }; }, erro => { resultado = { erro }; });
+  while (!resultado) {
+    await atualizar();
+    if (!resultado && estado?.painel.fazendo === 'gravando') palco('Fale agora', fala, detalhe);
+    await esperar(100);
+  }
+  if (resultado.erro) return resultado.erro.message;
+  palco('Gravado', fala, resultado.gravacao.volume < -48 ? 'Ficou bem baixinho. Chegue um pouco mais perto.' : '✓');
+  return null;
+}
+
+/** Quantas letras é preciso mudar para uma palavra virar a outra. */
+function distancia(a, b) {
+  let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const atual = [i];
+    for (let j = 1; j <= b.length; j++) {
+      atual[j] = Math.min(anterior[j] + 1, atual[j - 1] + 1, anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    anterior = atual;
+  }
+  return anterior[b.length];
+}
+
+function parecidas() {
+  const simples = texto => texto.toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
+  const palavra = simples(estado.config.palavra);
+  const nota = outra => distancia(palavra, simples(outra)) / Math.max(palavra.length, outra.length);
+  return PALAVRAS.filter(outra => simples(outra) !== palavra).sort((a, b) => nota(a) - nota(b));
+}
+
+function dica(grupo) {
+  if (grupo === 'palavra') return vez => [estado.config.palavra, JEITOS[vez % JEITOS.length]];
+  const lista = parecidas();
+  return vez => [lista[vez % lista.length], 'Uma palavra que ela deve ignorar'];
+}
+
+/* Desenho da página */
+
+function criar(nome, dados = {}, ...filhos) {
+  const { data, ...resto } = dados;
+  const item = Object.assign(document.createElement(nome), resto);
+  Object.assign(item.dataset, data);
+  item.append(...filhos.filter(filho => filho !== null));
+  return item;
+}
+
+const botao = (textContent, onclick, dados = {}) => criar('button', { type: 'button', textContent, onclick, disabled: gravando, ...dados });
+const texto = (textContent, className = '') => criar('p', { textContent, className });
+const quantos = (quantidade, um, varios) => `${quantidade} ${quantidade === 1 ? um : varios}`;
+const tempo = horas => horas < 1 ? `${Math.round(horas * 60)} min` : `${horas.toFixed(1).replace('.', ',')} h`;
+const fraseDe = id => estado.config.comandos.find(comando => comando.id === id)?.frase ?? id;
+
+/** Só redesenha quando os dados mudam: trocar um botão no meio do toque faria o toque se perder. */
+function desenhar(lugar, dados, filhos) {
+  const agora = JSON.stringify([gravando, dados]);
+  if (desenhado[lugar] === agora) return;
+  desenhado[lugar] = agora;
+  $(lugar).replaceChildren(...filhos());
+}
+
+/** Um botão que só apaga no segundo toque. */
+function confirmar(botao, tarefa) {
+  if (botao.dataset.certeza) {
+    delete botao.dataset.certeza;
+    botao.textContent = botao.dataset.nome;
+    return fazer(tarefa);
+  }
+  botao.dataset.nome = botao.textContent;
+  botao.dataset.certeza = 'sim';
+  botao.textContent = 'Toque de novo para apagar';
+  setTimeout(() => {
+    delete botao.dataset.certeza;
+    botao.textContent = botao.dataset.nome;
+  }, 4000);
+}
+
+function marcas(grupo, meta) {
+  const gravadas = numeros(grupo).map((numero, vez) => criar('li', {}, botao(`${vez + 1} ✕`, () => fazer(() => enviar('/apagar', { grupo, numero })),
+    { ariaLabel: `Apagar a gravação ${vez + 1}` })));
+  const vagas = Array.from({ length: Math.max(0, meta - gravadas.length) }, () => criar('li', { className: 'vaga', ariaHidden: 'true' }));
+  return [...gravadas, ...vagas];
+}
+
+function treino(qual, pronto, falta) {
+  const { treino } = estado;
+  const { relatorio, faltaTreinar } = estado.modelos[qual];
+  const partes = [];
+  if (treino.rodando && treino.qual === qual) {
+    return [texto(`${treino.etapa}…`), criar('progress', { value: treino.parte, ariaLabel: 'Andamento do treino' })];
+  }
+  if (treino.erro && treino.qual === qual) partes.push(texto(treino.erro, 'aviso'));
+  if (relatorio) {
+    const { silencio, conversa, semQuerer, horas, trocas } = relatorio;
+    partes.push(texto(`Reconheceu ${silencio.certos} de ${silencio.total} falas no silêncio e ${conversa.certos} de ${conversa.total} com conversa ao fundo.`));
+    if (qual === 'palavra') partes.push(texto(semQuerer ? `Acordou sem querer ${quantos(semQuerer, 'vez', 'vezes')} em ${tempo(horas)} de conversa.` : `Não acordou sem querer em ${tempo(horas)} de conversa.`));
+    if (trocas.length) {
+      const pares = new Set(trocas.map(([certa, ouvida]) => `“${fraseDe(certa)}” por “${fraseDe(ouvida)}”`));
+      partes.push(texto(`Trocou ${[...pares].join(', ')}. Grave mais vezes ou mude uma das frases.`));
+    }
+    partes.push(texto('Medido com gravações que ela não ouviu durante o treino.', 'suave'));
+    if (faltaTreinar) partes.push(texto('Há novidades desde o último treino. Treine de novo para usar.'));
+  }
+  if (!pronto) partes.push(texto(falta, 'suave'));
+  partes.push(botao(relatorio ? 'Treinar de novo' : 'Treinar', () => fazer(() => enviar('/treinar', { qual })),
+    { className: faltaTreinar && pronto ? 'principal' : '', disabled: gravando || !pronto || treino.rodando }));
+  return partes;
+}
+
+function evento({ id, quando, comando, fim, detalhe, desmentido }) {
+  const hora = new Date(quando).toLocaleTimeString('pt-BR');
+  const historia = { esperando: comando ? `“${fraseDe(comando)}”…` : 'está ouvindo…', feito: `“${fraseDe(comando)}”, feito`,
+    naoentendi: 'não entendeu o comando', falhou: `“${fraseDe(comando)}”, mas ${detalhe}` }[fim];
+  return criar('li', {}, criar('span', { className: 'nome', textContent: `${hora}: ${historia}` }),
+    desmentido ? criar('span', { className: 'suave', textContent: 'Anotado para o próximo treino' })
+      : fim === 'esperando' ? null : botao('Ninguém chamou', () => fazer(() => enviar('/engano', { evento: id }))));
+}
+
+function nomeDaAcao(acao) {
+  if (acao.tipo === 'abrir') return `Abre ${aplicativos.find(([app]) => app === acao.app)?.[1] ?? `o aplicativo ${acao.app}`}`;
+  return BOTOES.find(([nome]) => nome === acao.tecla)?.[2] ?? acao.tecla;
+}
+
+function comando({ id, frase, acao }) {
+  const grupo = `comandos/${id}`;
+  const feitas = numeros(grupo).length;
+  const falas = vez => [frase, `${vez + 1} de ${Math.max(META.comando, vez + 1)}`];
+  const apagar = criar('button', { type: 'button', className: 'discreto', textContent: 'Apagar', disabled: gravando });
+  apagar.onclick = () => confirmar(apagar, () => enviar('/comandos/apagar', { id }));
+  return criar('li', {},
+    criar('div', { className: 'nome' }, criar('div', { textContent: `“${frase}”` }),
+      criar('div', { className: 'suave', textContent: `${nomeDaAcao(acao)} · ${quantos(feitas, 'gravação', 'gravações')}` })),
+    botao(feitas < META.comando ? 'Gravar' : 'Gravar mais', () => gravar(grupo, META.comando, falas),
+      { className: feitas < META.comando ? 'principal' : '' }),
+    botao('Testar na TV', () => fazer(() => enviar('/tv/testar', { acao }))),
+    apagar);
+}
+
+function mostrar() {
+  const { painel, config, gravacoes, minutosDeSala, minimos, modelos } = estado;
+  document.body.className = painel.fazendo === 'gravando' ? 'gravando' : painel.fazendo === 'nada' ? '' : 'ouvindo';
+  document.title = `${config.palavra}, assistente de voz`;
+  $('#nome').textContent = config.palavra;
+  $('#situacao').textContent = SITUACAO[painel.fazendo];
+  $('#volume').style.width = `${Math.max(0, Math.min(100, (painel.volume + 60) * 2))}%`;
+  $('#problema').hidden = !painel.problema;
+  $('#problema').textContent = painel.problema ?? '';
+  $('#chave').textContent = config.escuta ? 'Desligar a escuta' : 'Ligar a escuta';
+  $('#chave').className = config.escuta || !modelos.palavra.relatorio ? '' : 'principal';
+  $('#chave').disabled = gravando || !(config.escuta || modelos.palavra.relatorio);
+
+  for (const campo of ['palavra', 'rigor']) {
+    if (document.activeElement !== $(`#${campo}`)) $(`#${campo}`).value = config[campo];
+  }
+  $('#caixa-rigor').hidden = !modelos.palavra.relatorio;
+  $('#ultimas').hidden = !painel.eventos.length;
+  desenhar('#eventos', [painel.eventos, config.comandos], () => painel.eventos.map(evento));
+
+  for (const grupo of ['palavra', 'parecidas']) {
+    const feitas = gravacoes[grupo].length;
+    desenhar(`#gravacoes-${grupo}`, gravacoes[grupo], () => marcas(grupo, META[grupo]));
+    const gravar = $(`[data-gravar=${grupo}]`);
+    gravar.textContent = feitas < META[grupo] ? (feitas ? 'Continuar gravando' : 'Gravar') : 'Gravar mais';
+    gravar.className = feitas < META[grupo] ? 'principal' : '';
+    gravar.disabled = gravando;
+    $(`[data-limpar=${grupo}]`).hidden = !feitas || gravando;
+  }
+
+  const ouvindo = painel.sala !== null;
+  $('#sala').textContent = ouvindo ? `Ouvindo. ${Math.ceil(painel.sala) === 1 ? 'Falta 1 minuto' : `Faltam ${Math.ceil(painel.sala)} minutos`}.`
+    : minutosDeSala >= 1 ? `Ela já conhece ${tempo(minutosDeSala / 60)} do som da sala.` : 'Ela ainda não conhece o som da sala.';
+  for (const botao of todos('[data-sala]')) {
+    botao.hidden = (botao.dataset.sala === '0') !== ouvindo;
+    botao.disabled = gravando;
+  }
+  $('[data-limpar=sala]').hidden = ouvindo || gravando || !minutosDeSala;
+
+  const quantidades = Object.values(gravacoes.comandos).map(numeros => numeros.length);
+  const comandosProntos = quantidades.filter(quantidade => quantidade >= minimos.comando).length >= 2
+    && !quantidades.some(quantidade => quantidade && quantidade < minimos.comando);
+  desenhar('#treino-palavra', [estado.treino, modelos.palavra, gravacoes.palavra.length], () =>
+    treino('palavra', gravacoes.palavra.length >= minimos.palavra, `Grave a palavra pelo menos ${minimos.palavra} vezes para treinar.`));
+  desenhar('#treino-comandos', [estado.treino, modelos.comandos, comandosProntos, config.comandos], () =>
+    treino('comandos', comandosProntos, `Escolha dois comandos ou mais e grave cada um pelo menos ${minimos.comando} vezes. Os que não têm gravação ficam de fora.`));
+  desenhar('#comandos', [config.comandos, gravacoes.comandos, aplicativos], () => config.comandos.map(comando));
+  $('#sugeridos').hidden = SUGERIDOS.every(([frase]) => config.comandos.some(item => item.frase === frase));
+}
+
+/* TV */
+
+async function conferirTv() {
+  try {
+    const { ip, situacao, aplicativos: lista, erro } = await enviar('/tv');
+    $('#limitada').hidden = !situacao?.limitada;
+    $('#tv').textContent = !ip ? 'Nenhuma TV encontrada ainda.' : erro ? `TV em ${ip}: ${erro}.`
+      : `${situacao.modelo || 'TV Roku'}, em ${ip}, ${situacao.ligada ? 'ligada' : 'em espera'}.`;
+    aplicativos = lista?.length ? lista.map(({ app, nome }) => [app, nome]) : APPS;
+  } catch (erro) { $('#tv').textContent = erro.message; }
+  const escolhida = $('#acao').value;
+  const opcao = (acao, nome) => criar('option', { value: JSON.stringify(acao), textContent: nome });
+  $('#acao').replaceChildren(
+    criar('optgroup', { label: 'Abrir aplicativo' }, ...aplicativos.map(([app, nome]) => opcao({ tipo: 'abrir', app }, nome))),
+    criar('optgroup', { label: 'Apertar botão' }, ...BOTOES.map(([nome, vezes, titulo]) => opcao(tecla(nome, vezes), titulo))));
+  if (escolhida) $('#acao').value = escolhida;
+}
+
+/* Botões */
+
+$('#chave').onclick = () => fazer(() => enviar('/escuta', { ligada: !estado.config.escuta }));
+$('#parar').onclick = () => { gravando = false; $('#palco').hidden = true; };
+$('#palavra').onchange = () => fazer(() => enviar('/ajustes', { palavra: $('#palavra').value }));
+$('#rigor').onchange = () => fazer(() => enviar('/ajustes', { rigor: Number($('#rigor').value) }));
+$('#conferir').onclick = conferirTv;
+$('#procurar').onclick = async () => {
+  $('#tv').textContent = 'Procurando na rede…';
+  await fazer(() => enviar('/tv/procurar', {}));
+  await conferirTv();
+};
+$('#sugeridos').onclick = () => fazer(async () => {
+  for (const [frase, acao] of SUGERIDOS) {
+    if (!estado.config.comandos.some(item => item.frase === frase)) await enviar('/comandos', { frase, acao });
+  }
+});
+$('#novo').onsubmit = envio => {
+  envio.preventDefault();
+  fazer(async () => {
+    await enviar('/comandos', { frase: $('#frase').value, acao: JSON.parse($('#acao').value) });
+    $('#frase').value = '';
+  });
+};
+for (const botao of todos('[data-gravar]')) {
+  const grupo = botao.dataset.gravar;
+  botao.onclick = () => gravar(grupo, META[grupo], dica(grupo));
+}
+for (const botao of todos('[data-limpar]')) botao.onclick = () => confirmar(botao, () => enviar('/apagar', { grupo: botao.dataset.limpar }));
+for (const botao of todos('[data-sala]')) botao.onclick = () => fazer(() => enviar('/sala', { minutos: Number(botao.dataset.sala) }));
+
+(async function acompanhar() {
+  conferirTv();
+  for (;;) {
+    if (!gravando && !document.hidden) await atualizar();
+    await esperar(800);
+  }
+})();
+</script>
+</body>
+</html>
