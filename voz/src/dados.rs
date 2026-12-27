@@ -29,6 +29,12 @@ pub struct Config {
     /// Soma ao limiar da ativação: acima de zero, acorda menos.
     pub rigor: f32,
     pub tv: Option<Ipv4Addr>,
+    /// Entende pedidos ditos de qualquer jeito, além dos comandos gravados.
+    pub livres: bool,
+    /// Tira o som da TV enquanto a pessoa fala.
+    pub calar_tv: bool,
+    /// Mostra na página o que foi ouvido e não foi entendido.
+    pub mostrar_ouvido: bool,
     pub comandos: Vec<Comando>,
 }
 
@@ -39,6 +45,9 @@ impl Default for Config {
             escuta: false,
             rigor: 0.0,
             tv: None,
+            livres: true,
+            calar_tv: true,
+            mostrar_ouvido: false,
             comandos: Vec::new(),
         }
     }
@@ -85,9 +94,9 @@ impl FromStr for Grupo {
     }
 }
 
-/// Transforma uma frase em código: letras sem acento, números e hífens.
-pub fn codigo(frase: &str) -> String {
-    let sem_acento = |letra: char| match letra {
+/// Troca uma letra minúscula com acento pela mesma letra sem ele.
+pub fn sem_acento(letra: char) -> char {
+    match letra {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',
         'í' | 'ì' | 'î' | 'ï' => 'i',
@@ -95,7 +104,11 @@ pub fn codigo(frase: &str) -> String {
         'ú' | 'ù' | 'û' | 'ü' => 'u',
         'ç' => 'c',
         letra => letra,
-    };
+    }
+}
+
+/// Transforma uma frase em código: letras sem acento, números e hífens.
+pub fn codigo(frase: &str) -> String {
     let letras: String = frase
         .to_lowercase()
         .chars()

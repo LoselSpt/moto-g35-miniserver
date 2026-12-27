@@ -3,7 +3,7 @@
 //! O microfone só fica aberto enquanto há algo para ouvir. Do que se ouve, só viram arquivo os exemplos que a
 //! pessoa manda gravar. O som da sala é guardado como números, que não voltam a ser som.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use crate::atributos::{BLOCO, Extrator, Modelos, Passo, TAXA};
 use crate::base;
 use crate::dados::{Grupo, Pasta};
 use crate::detector::{Assistente, Detector, Percepcao};
+use crate::fala::{self, Fala};
 use crate::som;
 use crate::treino::PASSOS_DO_ENGANO;
 
@@ -28,6 +29,10 @@ const PASSOS_POR_MINUTO: usize = 60 * TAXA / BLOCO;
 /// Ao abrir, o microfone leva um instante para acertar o volume.
 const PREPARO: usize = TAXA * 8 / 10;
 const DURACAO_DA_GRAVACAO: usize = 3 * TAXA;
+/// Som de antes de acordar que vai no começo do pedido, em bytes: 2 s, para a palavra caber inteira.
+const ANTES: usize = 2 * TAXA * size_of::<i16>();
+/// Som sempre à mão. Na dúvida, a certeza só vem com o comando, uns 3 s depois da palavra.
+const RECENTE: usize = 5 * TAXA * size_of::<i16>();
 /// O Android não avisa quando bloqueia o microfone: só entrega silêncio absoluto.
 const LEITURAS_ZERADAS: usize = 10;
 const ENTRE_TENTATIVAS: Duration = Duration::from_secs(5);
@@ -46,6 +51,9 @@ pub enum Pedido {
         minutos: usize,
     },
     Escutar(bool),
+    /// Aceita pedidos ditos de qualquer jeito, além dos comandos gravados. Mesmo assim, estes comandos valem na hora,
+    /// sem esperar para saber se são só um pedaço de uma frase maior.
+    AceitarLivres(Option<HashSet<String>>),
     Rigor(f32),
     TrocarAtivacao(Option<Arc<Detector>>),
     TrocarComandos(Option<Arc<Detector>>),
@@ -54,6 +62,25 @@ pub enum Pedido {
         evento: u64,
         resposta: oneshot::Sender<bool>,
     },
+}
+
+/// O que a escuta conta a quem atende os pedidos.
+#[derive(Debug, PartialEq)]
+pub enum Aviso {
+    /// A pessoa chamou e vai falar.
+    Acordou,
+    /// Um comando gravado, pelo código dele.
+    Comando { evento: u64, id: String },
+    /// A pessoa terminou de falar. Falta entender o que ela disse.
+    Pedido {
+        evento: u64,
+        /// Amostras de 16 bits, com a palavra no começo.
+        som: Vec<u8>,
+        /// O comando gravado que ela talvez tenha dito.
+        palpite: Option<String>,
+    },
+    /// A conversa acabou sem um pedido.
+    Nada,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -89,6 +116,8 @@ pub struct Evento {
     /// Milissegundos desde 1970.
     pub quando: u64,
     pub comando: Option<String>,
+    /// Um pedido que não é um dos comandos, em palavras.
+    pub pedido: Option<String>,
     pub fim: Fim,
     pub detalhe: Option<String>,
     pub desmentido: bool,
@@ -110,9 +139,10 @@ impl Painel {
         self.eventos.iter_mut().find(|evento| evento.id == id)
     }
 
-    fn entender(&mut self, evento: u64, comando: &str) {
+    pub fn entender(&mut self, evento: u64, comando: Option<&str>, pedido: Option<String>) {
         if let Some(evento) = self.evento(evento) {
-            evento.comando = Some(comando.to_owned());
+            evento.comando = comando.map(str::to_owned);
+            evento.pedido = pedido;
         }
     }
 
@@ -159,6 +189,17 @@ impl Drop for Microfone {
     }
 }
 
+/// O que acontece entre a palavra e o fim do pedido.
+struct Conversa {
+    evento: u64,
+    fala: Fala,
+    som: Vec<u8>,
+    /// Um comando gravado que pode ser só um pedaço de uma frase maior.
+    palpite: Option<String>,
+    /// O palpite vale sem esperar pelo texto, se depois dele vier uma pausa.
+    com_pressa: bool,
+}
+
 struct EmGravacao {
     grupo: Grupo,
     ignorar: usize,
@@ -173,8 +214,7 @@ pub struct Motor<A, M> {
     pub painel: Arc<Mutex<Painel>>,
     pub pasta: Pasta,
     pub modelos: Arc<Modelos>,
-    /// Recebe o evento e o código do comando reconhecido.
-    pub comandos: UnboundedSender<(u64, String)>,
+    pub avisos: UnboundedSender<Aviso>,
     /// Arquivo criado quando o Android bloqueia o microfone. O guardião do celular espera por ele.
     pub aviso_de_bloqueio: Option<PathBuf>,
     pub estado: Estado<M>,
@@ -187,12 +227,14 @@ pub struct Estado<M> {
     /// Passos que faltam e passos ainda não guardados.
     sala: Option<(usize, Vec<Passo>)>,
     escutar: bool,
+    livres: Option<HashSet<String>>,
     assistente: Assistente,
     ultimos: VecDeque<Passo>,
+    /// Os últimos instantes de som. Nunca vão para o disco.
+    recente: VecDeque<u8>,
     /// O que ela ouviu na última vez que acordou ou desconfiou.
     chamado: Vec<Passo>,
-    /// Evento que está esperando pelo comando.
-    em_conversa: Option<u64>,
+    conversa: Option<Conversa>,
     /// O que ela ouviu em cada uma das últimas ativações.
     ativacoes: VecDeque<(u64, Vec<Passo>)>,
     zeradas: usize,
@@ -209,10 +251,12 @@ impl<M> Default for Estado<M> {
             gravacao: None,
             sala: None,
             escutar: false,
+            livres: None,
             assistente: Assistente::default(),
             ultimos: VecDeque::new(),
+            recente: VecDeque::new(),
             chamado: Vec::new(),
-            em_conversa: None,
+            conversa: None,
             ativacoes: VecDeque::new(),
             zeradas: 0,
             sem_som: true,
@@ -286,6 +330,14 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
                 estado.sala = Some((minutos * PASSOS_POR_MINUTO, Vec::new()));
             }
             Pedido::Escutar(sim) => estado.escutar = sim,
+            Pedido::AceitarLivres(livres) => {
+                // Cada jeito de ouvir encerra a conversa de uma forma. A que estava aberta não pode ficar sem fim.
+                if livres.is_some() != estado.livres.is_some() {
+                    estado.assistente.esquecer();
+                    self.encerrar_conversa(None);
+                }
+                self.estado.livres = livres;
+            }
             Pedido::Rigor(rigor) => estado.assistente.rigor = rigor,
             Pedido::TrocarAtivacao(detector) => estado.assistente.trocar_ativacao(detector),
             Pedido::TrocarComandos(detector) => {
@@ -307,12 +359,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         };
         let mut bytes = [0; 2 * LEITURA];
         microfone.read_exact(&mut bytes)?;
-        let som: Vec<f32> = bytes
-            .as_chunks()
-            .0
-            .iter()
-            .map(|&par| f32::from(i16::from_le_bytes(par)))
-            .collect();
+        let som = som::de_bytes(&bytes);
         self.conferir_bloqueio(&som);
         trancar(&self.painel).volume = som::decibeis(&som);
 
@@ -320,6 +367,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
             self.gravar(&som);
             return Ok(());
         }
+        self.acompanhar(&bytes, &som);
         let extrator = self
             .estado
             .extrator
@@ -422,6 +470,39 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         self.mostrar();
     }
 
+    /// Guarda o som do pedido e percebe quando a pessoa terminou.
+    fn acompanhar(&mut self, bytes: &[u8], som: &[f32]) {
+        let estado = &mut self.estado;
+        let sobra = (estado.recente.len() + bytes.len()).saturating_sub(RECENTE);
+        estado.recente.drain(..sobra);
+        estado.recente.extend(bytes);
+        let Some(conversa) = estado.conversa.as_mut().filter(|_| estado.livres.is_some()) else {
+            return;
+        };
+        conversa.som.extend(bytes);
+        let Some(fim) = som
+            .chunks(BLOCO)
+            .find_map(|bloco| conversa.fala.ouvir(bloco))
+        else {
+            self.obedecer_na_hora();
+            return;
+        };
+        estado.assistente.esquecer();
+        match fim {
+            fala::Fim::NinguemFalou => self.encerrar_conversa(Some("ninguém falou em seguida")),
+            fala::Fim::Terminou => {
+                if let Some(conversa) = estado.conversa.take() {
+                    self.avisar(Aviso::Pedido {
+                        evento: conversa.evento,
+                        som: conversa.som,
+                        palpite: conversa.palpite,
+                    });
+                }
+            }
+        }
+        self.mostrar();
+    }
+
     fn vigiar(&mut self, passo: &Passo) {
         let estado = &mut self.estado;
         if estado.ultimos.len() == PASSOS_DO_ENGANO {
@@ -431,31 +512,89 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let Some(percepcao) = estado.assistente.ouvir(passo) else {
             return;
         };
-        if matches!(percepcao, Percepcao::Desconfiou | Percepcao::Acordou) {
-            estado.chamado = estado.ultimos.iter().copied().collect();
-        }
+        let ouvindo_ate_o_fim = estado.livres.is_some() && estado.conversa.is_some();
         match percepcao {
-            Percepcao::Desconfiou => return,
-            Percepcao::Acordou => self.estado.em_conversa = Some(self.anotar(None)),
-            Percepcao::Desistiu => self.encerrar_conversa(),
-            Percepcao::Comando(comando) => {
-                let evento = match self.estado.em_conversa.take() {
-                    Some(evento) => {
-                        trancar(&self.painel).entender(evento, &comando);
-                        evento
-                    }
-                    // Ela só desconfiava. O comando confirmou que era com ela.
-                    None => self.anotar(Some(comando.clone())),
+            Percepcao::Comando { frase, claro } => {
+                // "Abre o YouTube" também é como termina "pesquisa gatos no YouTube", e só o texto separa um do outro.
+                let com_pressa = match &estado.livres {
+                    Some(na_hora) => claro && na_hora.contains(&frase),
+                    None => true,
                 };
-                let _ = self.comandos.send((evento, comando));
+                if let Some(conversa) = &mut estado.conversa {
+                    conversa.palpite = Some(frase);
+                    conversa.com_pressa = com_pressa;
+                } else if com_pressa {
+                    // Ela só desconfiava. O comando confirmou que era com ela.
+                    let evento = self.anotar(Some(frase.clone()));
+                    self.avisar(Aviso::Comando { evento, id: frase });
+                } else {
+                    self.comecar_conversa(Some(frase));
+                }
+                self.obedecer_na_hora();
+            }
+            _ if ouvindo_ate_o_fim => return,
+            Percepcao::Desconfiou => {
+                estado.chamado = estado.ultimos.iter().copied().collect();
+                return;
+            }
+            Percepcao::Acordou => {
+                estado.chamado = estado.ultimos.iter().copied().collect();
+                self.comecar_conversa(None);
+            }
+            Percepcao::Desistiu => {
+                let sem_treino = !estado.assistente.sabe_comandos();
+                self.encerrar_conversa(sem_treino.then_some("falta treinar os comandos"));
             }
         }
         self.mostrar();
     }
 
-    fn encerrar_conversa(&mut self) {
-        if let Some(evento) = self.estado.em_conversa.take() {
-            trancar(&self.painel).concluir(evento, Fim::NaoEntendi, None);
+    /// Um comando curto e claro, seguido de uma pausa, dispensa o texto.
+    fn obedecer_na_hora(&mut self) {
+        let livres = self.estado.livres.is_some();
+        let pronta =
+            |conversa: &mut Conversa| conversa.com_pressa && (!livres || conversa.fala.foi_curta());
+        if let Some(conversa) = self.estado.conversa.take_if(pronta)
+            && let Some(id) = conversa.palpite
+        {
+            let evento = conversa.evento;
+            trancar(&self.painel).entender(evento, Some(&id), None);
+            self.avisar(Aviso::Comando { evento, id });
+            self.mostrar();
+        }
+    }
+
+    /// Com um palpite, o pedido começou antes de ela ter certeza de que era com ela.
+    fn comecar_conversa(&mut self, palpite: Option<String>) {
+        let evento = self.anotar(None);
+        let mut som: Vec<u8> = self.estado.recente.iter().copied().collect();
+        if palpite.is_none() {
+            som.drain(..som.len().saturating_sub(ANTES));
+        }
+        let ouvido = som::de_bytes(&som);
+        self.estado.conversa = Some(Conversa {
+            evento,
+            fala: if palpite.is_some() {
+                Fala::em_andamento(&ouvido)
+            } else {
+                Fala::nova(&ouvido)
+            },
+            som,
+            palpite,
+            com_pressa: false,
+        });
+        self.avisar(Aviso::Acordou);
+    }
+
+    fn avisar(&self, aviso: Aviso) {
+        // Quem atende vive tanto quanto a escuta.
+        let _ = self.avisos.send(aviso);
+    }
+
+    fn encerrar_conversa(&mut self, motivo: Option<&str>) {
+        if let Some(Conversa { evento, .. }) = self.estado.conversa.take() {
+            trancar(&self.painel).concluir(evento, Fim::NaoEntendi, motivo.map(str::to_owned));
+            self.avisar(Aviso::Nada);
         }
     }
 
@@ -477,6 +616,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
             id,
             quando,
             comando,
+            pedido: None,
             fim: Fim::Esperando,
             detalhe: None,
             desmentido: false,
@@ -517,8 +657,9 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
         let estado = &mut self.estado;
         estado.extrator = None;
         estado.ultimos.clear();
+        estado.recente.clear();
         estado.assistente.esquecer();
-        self.encerrar_conversa();
+        self.encerrar_conversa(None);
     }
 
     fn fechar(&mut self) {
@@ -546,7 +687,7 @@ impl<A: FnMut() -> io::Result<M>, M: Read> Motor<A, M> {
             Some(gravacao) if gravacao.ignorar > 0 => Fazendo::Preparando,
             Some(_) => Fazendo::Gravando,
             None if estado.sala.is_some() => Fazendo::Sala,
-            None if estado.assistente.acordada() => Fazendo::Comando,
+            None if estado.conversa.is_some() => Fazendo::Comando,
             None if self.precisa_ouvir() => Fazendo::Ouvindo,
             None => Fazendo::Nada,
         };
@@ -570,7 +711,9 @@ mod testes {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
     use tokio::time::{sleep, timeout};
 
-    use crate::apoio::{self, LIGA, PALAVRA, PastaTemporaria, falar, gravacao};
+    use crate::apoio::{
+        self, LIGA, PALAVRA, PastaTemporaria, Treinados, VOLTA, conversa, falar, gravacao,
+    };
     use crate::detector::DUVIDA;
 
     /// Toca um som pronto. Depois dele, repete o último instante no ritmo de um microfone de verdade.
@@ -586,9 +729,7 @@ mod testes {
                 thread::sleep(Duration::from_millis(5));
             }
             let pares = self.som[self.lido..].iter().take(destino.len() / 2);
-            let bytes: Vec<u8> = pares
-                .flat_map(|&amostra| (amostra as i16).to_le_bytes())
-                .collect();
+            let bytes = som::para_bytes(&pares.copied().collect::<Vec<_>>());
             destino[..bytes.len()].copy_from_slice(&bytes);
             self.lido += bytes.len() / 2;
             Ok(bytes.len())
@@ -597,7 +738,7 @@ mod testes {
 
     struct Bancada {
         pedir: mpsc::Sender<Pedido>,
-        comandos: UnboundedReceiver<(u64, String)>,
+        avisos: UnboundedReceiver<Aviso>,
         painel: Arc<Mutex<Painel>>,
         pasta: Pasta,
         aviso: PathBuf,
@@ -612,7 +753,7 @@ mod testes {
         let aviso = temporaria.0.join("bloqueado");
         let painel = Arc::new(Mutex::new(Painel::default()));
         let (pedir, pedidos) = mpsc::channel();
-        let (reconhecer, comandos) = unbounded_channel();
+        let (avisar, avisos) = unbounded_channel();
         let mut cenas = cenas.into_iter();
         let motor = Motor {
             abrir: move || {
@@ -625,14 +766,14 @@ mod testes {
             painel: painel.clone(),
             pasta: pasta.clone(),
             modelos,
-            comandos: reconhecer,
+            avisos: avisar,
             aviso_de_bloqueio: Some(aviso.clone()),
             estado: Estado::default(),
         };
         thread::spawn(move || motor.rodar());
         Some(Bancada {
             pedir,
-            comandos,
+            avisos,
             painel,
             pasta,
             aviso,
@@ -650,6 +791,27 @@ mod testes {
                 })
                 .unwrap();
             timeout(Duration::from_secs(20), espera)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        /// Liga a escuta com o que os testes treinaram. Com pedidos livres, só os comandos da lista valem na hora.
+        fn escutar(&self, treinados: &Treinados, com_comandos: bool, livres: Option<&[&str]>) {
+            let comandos = com_comandos.then(|| treinados.comandos.0.clone());
+            let livres = livres.map(|na_hora| na_hora.iter().map(|&id| id.to_owned()).collect());
+            for pedido in [
+                Pedido::TrocarAtivacao(Some(treinados.palavra.0.clone())),
+                Pedido::TrocarComandos(comandos),
+                Pedido::AceitarLivres(livres),
+                Pedido::Escutar(true),
+            ] {
+                self.pedir.send(pedido).unwrap();
+            }
+        }
+
+        async fn aviso(&mut self) -> Aviso {
+            timeout(Duration::from_secs(20), self.avisos.recv())
                 .await
                 .unwrap()
                 .unwrap()
@@ -722,21 +884,16 @@ mod testes {
             return;
         };
 
-        bancada
-            .pedir
-            .send(Pedido::TrocarAtivacao(Some(treinados.palavra.0.clone())))
-            .unwrap();
-        bancada
-            .pedir
-            .send(Pedido::TrocarComandos(Some(treinados.comandos.0.clone())))
-            .unwrap();
-        bancada.pedir.send(Pedido::Escutar(true)).unwrap();
+        bancada.escutar(treinados, true, None);
 
         // O comando depois da palavra vale. O dito sozinho, não. E a palavra sem comando fica sem resposta.
-        let comando = timeout(Duration::from_secs(20), bancada.comandos.recv())
-            .await
-            .unwrap();
-        assert_eq!(comando, Some((1, "liga".to_owned())));
+        let liga = Aviso::Comando {
+            evento: 1,
+            id: "liga".into(),
+        };
+        for esperado in [Aviso::Acordou, liga, Aviso::Acordou, Aviso::Nada] {
+            assert_eq!(bancada.aviso().await, esperado);
+        }
         let painel = bancada
             .esperar(|painel| {
                 painel
@@ -751,7 +908,7 @@ mod testes {
             .map(|evento| (evento.id, evento.comando.as_deref()))
             .collect();
         assert_eq!(historia, [(2, None), (1, Some("liga"))]);
-        assert!(bancada.comandos.try_recv().is_err());
+        assert!(bancada.avisos.try_recv().is_err());
 
         for (evento, existe) in [(2, true), (2, false), (99, false)] {
             let (resposta, espera) = oneshot::channel();
@@ -771,6 +928,113 @@ mod testes {
         bancada
             .esperar(|painel| painel.fazendo == Fazendo::Nada)
             .await;
+    }
+
+    #[tokio::test]
+    async fn com_pedidos_livres_so_um_comando_curto_dispensa_o_texto() {
+        let Some(treinados) = apoio::treinados() else {
+            return;
+        };
+        let sorte = &mut Rng::with_seed(24);
+        let frase = [conversa(2, sorte), falar(LIGA, sorte)].concat();
+        let falas = [
+            (2.0, falar(PALAVRA, sorte)),
+            (3.0, falar(LIGA, sorte)),
+            (8.0, falar(PALAVRA, sorte)),
+            (9.0, falar(VOLTA, sorte)),
+            // Uma frase que termina igual ao primeiro comando.
+            (14.0, falar(PALAVRA, sorte)),
+            (15.0, frase.clone()),
+            // A palavra e mais nada.
+            (22.0, falar(PALAVRA, sorte)),
+        ];
+        let cena = gravacao(31, &falas);
+        let Some(mut bancada) = ligar(vec![cena.clone()]) else {
+            return;
+        };
+        bancada.escutar(treinados, true, Some(&["liga"]));
+
+        let liga = Aviso::Comando {
+            evento: 1,
+            id: "liga".into(),
+        };
+        for esperado in [Aviso::Acordou, liga, Aviso::Acordou] {
+            assert_eq!(bancada.aviso().await, esperado);
+        }
+        let Aviso::Pedido {
+            evento: 2, palpite, ..
+        } = bancada.aviso().await
+        else {
+            panic!("só o primeiro comando vale na hora");
+        };
+        assert_eq!(palpite.as_deref(), Some("volta"));
+
+        assert_eq!(bancada.aviso().await, Aviso::Acordou);
+        let Aviso::Pedido { evento: 3, som, .. } = bancada.aviso().await else {
+            panic!("a frase deveria ir inteira");
+        };
+        let cena = som::para_bytes(&cena);
+        let inicio = cena
+            .windows(64)
+            .position(|trecho| *trecho == som[..64])
+            .unwrap();
+        assert!(cena[inicio..].starts_with(&som));
+        let segundos = |bytes: usize| bytes as f32 / (2 * TAXA) as f32;
+        assert!(segundos(inicio) < 14.0, "perdeu o começo da palavra");
+        let fim = 15.0 + frase.len() as f32 / TAXA as f32;
+        assert!(segundos(inicio + som.len()) > fim, "cortou o fim da frase");
+
+        for esperado in [Aviso::Acordou, Aviso::Nada] {
+            assert_eq!(bancada.aviso().await, esperado);
+        }
+        let motivo = trancar(&bancada.painel).eventos[0].detalhe.clone();
+        assert_eq!(motivo.as_deref(), Some("ninguém falou em seguida"));
+    }
+
+    #[test]
+    fn mudar_o_jeito_de_ouvir_encerra_a_conversa_aberta() {
+        let Some(modelos) = apoio::modelos() else {
+            return;
+        };
+        let temporaria = PastaTemporaria::nova();
+        let (avisos, mut recebidos) = unbounded_channel();
+        let mut motor = Motor {
+            abrir: || Ok(io::empty()),
+            pedidos: mpsc::channel().1,
+            painel: Arc::default(),
+            pasta: Pasta::abrir(temporaria.0.join("dados")).unwrap(),
+            modelos,
+            avisos,
+            aviso_de_bloqueio: None,
+            estado: Estado::default(),
+        };
+        let livres = || Pedido::AceitarLivres(Some(HashSet::new()));
+        motor.atender(livres());
+        motor.comecar_conversa(None);
+        assert_eq!(recebidos.try_recv(), Ok(Aviso::Acordou));
+        // Repetir o mesmo ajuste não atrapalha quem está falando.
+        motor.atender(livres());
+        assert!(recebidos.try_recv().is_err());
+        motor.atender(Pedido::AceitarLivres(None));
+        assert_eq!(recebidos.try_recv(), Ok(Aviso::Nada));
+    }
+
+    #[tokio::test]
+    async fn avisa_quando_os_comandos_nao_foram_treinados() {
+        let Some(treinados) = apoio::treinados() else {
+            return;
+        };
+        let sorte = &mut Rng::with_seed(22);
+        let falas = [(2.0, falar(PALAVRA, sorte)), (3.0, falar(LIGA, sorte))];
+        let Some(mut bancada) = ligar(vec![gravacao(10, &falas)]) else {
+            return;
+        };
+        bancada.escutar(treinados, false, None);
+        for esperado in [Aviso::Acordou, Aviso::Nada] {
+            assert_eq!(bancada.aviso().await, esperado);
+        }
+        let motivo = trancar(&bancada.painel).eventos[0].detalhe.clone();
+        assert_eq!(motivo.as_deref(), Some("falta treinar os comandos"));
     }
 
     #[tokio::test]
@@ -795,22 +1059,36 @@ mod testes {
             .collect();
         let notas = ativacao.palpites(&passos).into_iter().map(|p| p.nota);
         let rigor = notas.fold(f32::MIN, f32::max) - ativacao.limiar + DUVIDA / 2.0;
+
+        // Quando a certeza só vem com o comando, o pedido livre inclui a palavra dita antes.
+        let Some(mut bancada) = ligar(vec![som.clone()]) else {
+            return;
+        };
+        bancada.pedir.send(Pedido::Rigor(rigor)).unwrap();
+        bancada.escutar(treinados, true, Some(&[]));
+        assert_eq!(bancada.aviso().await, Aviso::Acordou);
+        let Aviso::Pedido {
+            evento: 1,
+            som: pedido,
+            palpite: Some(palpite),
+        } = bancada.aviso().await
+        else {
+            panic!("o pedido deveria esperar pelo texto");
+        };
+        assert_eq!(palpite, "liga");
+        let palavra = &som::para_bytes(&som)[8 * 2 * TAXA..][..TAXA];
+        assert!(pedido.windows(TAXA).any(|trecho| trecho == palavra));
+
         let Some(mut bancada) = ligar(vec![som]) else {
             return;
         };
-
-        for pedido in [
-            Pedido::Rigor(rigor),
-            Pedido::TrocarAtivacao(Some(ativacao.clone())),
-            Pedido::TrocarComandos(Some(treinados.comandos.0.clone())),
-            Pedido::Escutar(true),
-        ] {
-            bancada.pedir.send(pedido).unwrap();
-        }
-        let comando = timeout(Duration::from_secs(20), bancada.comandos.recv())
-            .await
-            .unwrap();
-        assert_eq!(comando, Some((1, "liga".to_owned())));
+        bancada.pedir.send(Pedido::Rigor(rigor)).unwrap();
+        bancada.escutar(treinados, true, None);
+        let liga = Aviso::Comando {
+            evento: 1,
+            id: "liga".into(),
+        };
+        assert_eq!(bancada.aviso().await, liga);
         let eventos = trancar(&bancada.painel).eventos.clone();
         assert_eq!(eventos.len(), 1);
         assert_eq!(eventos[0].comando.as_deref(), Some("liga"));

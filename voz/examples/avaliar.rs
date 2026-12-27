@@ -119,7 +119,7 @@ fn main() -> Resultado<()> {
         for ((certo, _), percepcoes) in falas.iter().zip(&conversas) {
             acordou += usize::from(percepcoes.contains(&Percepcao::Acordou));
             let comando = percepcoes.iter().find_map(|percepcao| match percepcao {
-                Percepcao::Comando(ouvido) => Some(ouvido),
+                Percepcao::Comando { frase, .. } => Some(frase),
                 _ => None,
             });
             match comando {

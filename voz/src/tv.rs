@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
+use crate::dados::sem_acento;
+
 pub const PORTA: u16 = 8060;
 const LIMITE: Duration = Duration::from_secs(4);
 const TAMANHO_MAXIMO: usize = 256 * 1024;
@@ -21,11 +23,50 @@ const TAMANHO_MAXIMO: usize = 256 * 1024;
 const ENTRE_TOQUES: Duration = Duration::from_millis(150);
 const MAXIMO_DE_TOQUES: u8 = 20;
 
+/// O caminho até o campo de pesquisa do YouTube, com os segundos de espera antes de cada passo. O aplicativo não avisa
+/// quando uma tela fica pronta, e um botão apertado cedo demais se perde ou sai do aplicativo.
+const ATE_A_PESQUISA: [(u64, &str); 6] = [
+    // Só ao abrir o YouTube começa sempre da mesma tela. Se ele já estiver aberto, isto fecha.
+    (0, "keypress/Home"),
+    (2, "launch/837"),
+    // "Quem está assistindo?": fica com a conta destacada.
+    (8, "keypress/Select"),
+    // Abre o menu do lado, sobe do início para a pesquisa e entra.
+    (5, "keypress/Left"),
+    (1, "keypress/Up"),
+    (1, "keypress/Select"),
+];
+const PARA_LIGAR: u64 = 6;
+const ATE_O_TECLADO: u64 = 3;
+const MAIOR_PESQUISA: usize = 100;
+/// Nos testes, a TV é de mentira e não precisa de tempo para trocar de tela.
+const PRESSA: u32 = if cfg!(test) { 500 } else { 1 };
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "lowercase")]
 pub enum Acao {
-    Abrir { app: App },
-    Tecla { tecla: Tecla, vezes: u8 },
+    Abrir {
+        app: App,
+    },
+    Tecla {
+        tecla: Tecla,
+        vezes: u8,
+    },
+    /// Procura no YouTube e deixa os resultados na tela.
+    Pesquisar {
+        texto: String,
+    },
+}
+
+impl Acao {
+    /// Quem mexe no volume ou pausa espera resposta na hora. Já abrir um aplicativo leva segundos, e desligar a TV por
+    /// engano incomoda: nesses casos, compensa ter certeza antes.
+    pub fn tem_pressa(&self) -> bool {
+        let Self::Tecla { tecla, .. } = self else {
+            return false;
+        };
+        !matches!(tecla, Tecla::PowerOn | Tecla::PowerOff)
+    }
 }
 
 /// Botões do controle. Os nomes são os que a TV espera.
@@ -113,21 +154,65 @@ impl Tv {
 
     pub async fn executar(self, acao: &Acao) -> Result<(), Erro> {
         match acao {
-            Acao::Abrir { app } => self
-                .pedir(Method::POST, &format!("/launch/{}", app.0))
-                .await
-                .map(drop),
+            Acao::Abrir { app } => self.mandar(&format!("launch/{}", app.0)).await,
             Acao::Tecla { tecla, vezes } => {
                 for vez in 0..(*vezes).clamp(1, MAXIMO_DE_TOQUES) {
                     if vez > 0 {
                         sleep(ENTRE_TOQUES).await;
                     }
-                    self.pedir(Method::POST, &format!("/keypress/{tecla:?}"))
-                        .await?;
+                    self.apertar(&format!("{tecla:?}")).await?;
                 }
                 Ok(())
             }
+            Acao::Pesquisar { texto } => self.pesquisar(texto).await,
         }
+    }
+
+    async fn apertar(self, botao: &str) -> Result<(), Erro> {
+        self.mandar(&format!("keypress/{botao}")).await
+    }
+
+    async fn mandar(self, ordem: &str) -> Result<(), Erro> {
+        self.pedir(Method::POST, &format!("/{ordem}"))
+            .await
+            .map(drop)
+    }
+
+    async fn pesquisar(self, texto: &str) -> Result<(), Erro> {
+        let esperar = |segundos| sleep(Duration::from_secs(segundos) / PRESSA);
+        if !self.situacao().await?.ligada {
+            self.apertar("PowerOn").await?;
+            esperar(PARA_LIGAR).await;
+        }
+        for (segundos, ordem) in ATE_A_PESQUISA {
+            esperar(segundos).await;
+            self.mandar(ordem).await?;
+        }
+        esperar(ATE_O_TECLADO).await;
+        let letras = texto.to_lowercase();
+        for letra in letras.chars().map(sem_acento).take(MAIOR_PESQUISA) {
+            self.apertar(&botao_da_letra(letra)).await?;
+            sleep(ENTRE_TOQUES).await;
+        }
+        self.apertar("Enter").await
+    }
+
+    /// Está ligada e com som?
+    pub async fn da_para_ouvir(self) -> Result<bool, Erro> {
+        Ok(self.situacao().await?.ligada && !self.muda().await?)
+    }
+
+    /// Tira ou devolve o som, se já não estiver do jeito pedido.
+    pub async fn deixar_muda(self, muda: bool) -> Result<(), Erro> {
+        if self.muda().await? != muda {
+            self.apertar("VolumeMute").await?;
+        }
+        Ok(())
+    }
+
+    async fn muda(self) -> Result<bool, Erro> {
+        let audio = self.pedir(Method::GET, "/query/audio-device").await?;
+        Ok(entre(&audio, "<muted>", "</muted>").is_some_and(|(muda, _)| muda == "true"))
     }
 
     pub async fn situacao(self) -> Result<Situacao, Erro> {
@@ -188,6 +273,19 @@ impl Tv {
             Ok(None) | Err(_) => Err(Erro::SemResposta),
         }
     }
+}
+
+/// O botão que digita uma letra. O que não é letra nem número vai em código, para não mudar o endereço do pedido.
+fn botao_da_letra(letra: char) -> String {
+    if letra.is_ascii_alphanumeric() {
+        return format!("Lit_{letra}");
+    }
+    let codigo: String = letra
+        .encode_utf8(&mut [0; 4])
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect();
+    format!("Lit_{codigo}")
 }
 
 /// O texto entre duas marcas e o que vem depois dele.
@@ -294,6 +392,59 @@ mod testes {
                 "POST /launch/12 HTTP/1.1"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn digita_a_pesquisa_no_youtube() {
+        for (situacao, antes) in [("PowerOn", None), ("DisplayOff", Some("keypress/PowerOn"))] {
+            let resposta = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>{situacao}</power-mode>"
+            );
+            let (tv, pedidos) = tv_de_teste(resposta.leak()).await;
+            let texto = "a é/".to_owned();
+            tv.executar(&Acao::Pesquisar { texto }).await.unwrap();
+            let esperados: Vec<String> = antes
+                .into_iter()
+                .chain([
+                    "keypress/Home",
+                    "launch/837",
+                    "keypress/Select",
+                    "keypress/Left",
+                    "keypress/Up",
+                    "keypress/Select",
+                    "keypress/Lit_a",
+                    "keypress/Lit_%20",
+                    "keypress/Lit_e",
+                    "keypress/Lit_%2F",
+                    "keypress/Enter",
+                ])
+                .map(|ordem| format!("POST /{ordem} HTTP/1.1"))
+                .collect();
+            let mut pedidos = pedidos.lock().unwrap().clone();
+            pedidos.retain(|pedido| pedido.starts_with("POST"));
+            assert_eq!(pedidos, esperados);
+        }
+    }
+
+    #[tokio::test]
+    async fn so_mexe_no_som_quando_precisa() {
+        for (situacao, muda, da_para_ouvir) in [
+            ("PowerOn", false, true),
+            ("PowerOn", true, false),
+            ("DisplayOff", false, false),
+        ] {
+            let resposta = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<power-mode>{situacao}</power-mode><muted>{muda}</muted>"
+            );
+            let (tv, pedidos) = tv_de_teste(resposta.leak()).await;
+            assert_eq!(tv.da_para_ouvir().await, Ok(da_para_ouvir));
+            for pedida in [muda, !muda] {
+                tv.deixar_muda(pedida).await.unwrap();
+                let pedidos = pedidos.lock().unwrap();
+                let apertou = pedidos.iter().any(|p| p.contains("/keypress/VolumeMute "));
+                assert_eq!(apertou, pedida != muda);
+            }
+        }
     }
 
     #[tokio::test]
