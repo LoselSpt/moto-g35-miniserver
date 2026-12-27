@@ -25,7 +25,7 @@ try {
     $openWakeWord = 'https://github.com/dscripka/openWakeWord/releases/download/v0.5.1'
     Get-Arquivo "$openWakeWord/melspectrogram.onnx" modelos\melspectrogram.onnx 'ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f'
     Get-Arquivo "$openWakeWord/embedding_model.onnx" modelos\embedding_model.onnx '70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f'
-    if (-not (Test-Path modelos\base.bin)) {
+    if (-not (Test-Path modelos\base-2.bin)) {
         Get-Arquivo 'https://huggingface.co/datasets/google/fleurs/resolve/main/data/pt_br/audio/dev.tar.gz' target\fleurs\dev.tar.gz '15f2a075859c3b6448e81c867f9c2a77694b3deab6b24ebc632de09bbf401838'
         Write-Host "Montando a base de fala..."
         tar.exe -xzf target\fleurs\dev.tar.gz -C target\fleurs
@@ -34,6 +34,8 @@ try {
         cargo run --quiet --release -- base target\fleurs\dev
         if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel montar a base de fala." }
     }
+    # A base antiga nao serve mais. No celular, ela sai junto com a troca do programa.
+    if (Test-Path modelos\base.bin) { Remove-Item modelos\base.bin }
 
     Write-Host "Testando e compilando..."
     cargo test --quiet
@@ -51,7 +53,7 @@ try {
 
 # O microfone so existe no Termux, e o resto fica dentro do Ubuntu. As gravacoes e os treinos ficam em "dados", ao lado
 # do programa, e nao sao tocados.
-& $cfg.Ssh moto-host 'set -e; . ~/miniserver.env; cd ~/miniserver-voz.novo; clang --target=aarch64-linux-android30 -O2 -s -o microfone microfone.c -laaudio; install -D -m 700 microfone ~/bin/microfone; ubuntu() { proot-distro login ubuntu --user $MINISERVER_USER -- $@; }; ubuntu install -D -m 644 -t ${MINISERVER_VOZ%/*}/modelos $PWD/modelos/*; ubuntu install -m 755 $PWD/miniserver-voz $MINISERVER_VOZ; rm -r ~/miniserver-voz.novo; pkill -f ''^[^ ]*/miniserver-voz$'' || true'
+& $cfg.Ssh moto-host 'set -e; . ~/miniserver.env; cd ~/miniserver-voz.novo; clang --target=aarch64-linux-android30 -O2 -s -o microfone microfone.c -laaudio; install -D -m 700 microfone ~/bin/microfone; ubuntu() { proot-distro login ubuntu --user $MINISERVER_USER -- $@; }; ubuntu install -D -m 644 -t ${MINISERVER_VOZ%/*}/modelos $PWD/modelos/*; ubuntu rm -f ${MINISERVER_VOZ%/*}/modelos/base.bin; ubuntu install -m 755 $PWD/miniserver-voz $MINISERVER_VOZ; rm -r ~/miniserver-voz.novo; pkill -f ''^[^ ]*/miniserver-voz$'' || true'
 if ($LASTEXITCODE -ne 0) { throw "O celular nao aceitou a assistente. Confira MINISERVER_VOZ em ~/miniserver.env e se o clang esta instalado no Termux." }
 
 Write-Host "Esperando a assistente responder (ate 90 s)..."

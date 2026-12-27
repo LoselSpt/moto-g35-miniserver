@@ -85,25 +85,10 @@ impl Rede {
         }
     }
 
-    /// Nota de cada frase, sem a saída "nada disso".
-    pub fn notas(&self, janela: &[f32]) -> Vec<f32> {
-        let (mut meio, mut saida) = (vec![0.0; self.meio], vec![0.0; self.saidas]);
-        self.calcular(janela, &mut meio, &mut saida);
-        (0..self.saidas - 1)
-            .map(|classe| {
-                let outras = saida
-                    .iter()
-                    .enumerate()
-                    .filter(|(outra, _)| *outra != classe)
-                    .map(|(_, &valor)| valor);
-                let maior = outras.clone().fold(f32::MIN, f32::max);
-                saida[classe] - maior - outras.map(|valor| (valor - maior).exp()).sum::<f32>().ln()
-            })
-            .collect()
-    }
-
     fn maior_nota(&self, janela: &[f32]) -> f32 {
-        self.notas(janela).into_iter().fold(f32::MIN, f32::max)
+        notas(std::slice::from_ref(self), janela)
+            .into_iter()
+            .fold(f32::MIN, f32::max)
     }
 
     /// Chama `rodada_pronta` ao fim de cada rodada, para quem quiser mostrar o andamento.
@@ -220,6 +205,29 @@ impl Rede {
     }
 }
 
+/// Nota de cada frase, sem a saída "nada disso". Com várias redes, vale a média do que elas dizem: o erro de uma
+/// raramente é o das outras.
+pub fn notas(redes: &[Rede], janela: &[f32]) -> Vec<f32> {
+    let saidas = redes.first().map_or(1, |rede| rede.saidas);
+    let (mut meio, mut parcial, mut saida) = (Vec::new(), vec![0.0; saidas], vec![0.0; saidas]);
+    for rede in redes {
+        meio.resize(rede.meio, 0.0);
+        rede.calcular(janela, &mut meio, &mut parcial);
+        somar(&mut saida, 1.0 / redes.len() as f32, &parcial);
+    }
+    (0..saidas - 1)
+        .map(|classe| {
+            let outras = saida
+                .iter()
+                .enumerate()
+                .filter(|(outra, _)| *outra != classe)
+                .map(|(_, &valor)| valor);
+            let maior = outras.clone().fold(f32::MIN, f32::max);
+            saida[classe] - maior - outras.map(|valor| (valor - maior).exp()).sum::<f32>().ln()
+        })
+        .collect()
+}
+
 fn somar(destino: &mut [f32], vezes: f32, valores: &[f32]) {
     for (destino, valor) in destino.iter_mut().zip(valores) {
         *destino += vezes * valor;
@@ -307,7 +315,7 @@ mod testes {
         let rede = Rede::aprender(&aula, &plano, 1, &|| {});
 
         let acima = |ponto: [f32; 2]| {
-            rede.notas(&ponto)
+            notas(std::slice::from_ref(&rede), &ponto)
                 .iter()
                 .map(|&nota| nota > 0.0)
                 .collect::<Vec<_>>()

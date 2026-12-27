@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::atributos::{BLOCO, Passo, TAMANHO, TAXA};
-use crate::rede::Rede;
+use crate::rede::{self, Rede};
 
 /// Deixa os 96 números de cada passo na mesma escala, medida na fala comum.
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,10 +49,11 @@ impl Escala {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Detector {
     pub frases: Vec<String>,
-    /// Quantos passos seguidos a rede olha de uma vez.
+    /// Quantos passos seguidos as redes olham de uma vez.
     pub janela: usize,
     pub escala: Escala,
-    pub rede: Rede,
+    /// Cada uma aprendeu com uma parte diferente das gravações. Vale a média delas.
+    pub redes: Vec<Rede>,
     /// Nota mínima para aceitar uma frase.
     pub limiar: f32,
 }
@@ -72,7 +73,7 @@ impl Detector {
     pub fn palpites(&self, passos: &[Passo]) -> Vec<Palpite> {
         let notas: Vec<Vec<f32>> = passos
             .windows(self.janela)
-            .map(|janela| self.rede.notas(janela.as_flattened()))
+            .map(|janela| rede::notas(&self.redes, janela.as_flattened()))
             .collect();
         notas
             .windows(CONFIRMACOES)
@@ -111,14 +112,17 @@ impl Vigia {
         }
     }
 
-    /// `rigor` soma ao limiar: acima de zero, fica mais difícil aceitar a frase.
-    fn ouvir(&mut self, passo: &Passo, rigor: f32) -> Option<Palpite> {
+    /// O palpite vem com a nota já descontada do limiar: a partir de zero, vale.
+    fn ouvir(&mut self, passo: &Passo) -> Option<Palpite> {
         if self.ultimos.len() == self.detector.alcance() {
             self.ultimos.remove(0);
         }
         self.ultimos.push(self.detector.escala.aplicar(passo));
         let palpite = self.detector.palpites(&self.ultimos).pop()?;
-        (palpite.nota >= self.detector.limiar + rigor).then_some(palpite)
+        Some(Palpite {
+            nota: palpite.nota - self.detector.limiar,
+            ..palpite
+        })
     }
 }
 
@@ -157,27 +161,82 @@ impl Escolha {
     }
 }
 
+/// Quanto a nota da palavra pode ficar abaixo do limiar para a assistente desconfiar que foi chamada.
+pub const DUVIDA: f32 = 4.5;
+/// Na dúvida, só vale um comando claro: a nota dele precisa passar do limiar por esta folga.
+const FOLGA_NA_DUVIDA: f32 = 1.5;
+/// Entre a palavra e o fim do comando passam pelo menos 0,8 s, o tempo de dizer o comando.
+const PASSOS_DE_UM_COMANDO: usize = 10;
 /// Tempo para dizer o comando depois da ativação: 5 s.
 const PASSOS_PARA_O_COMANDO: usize = 5 * TAXA / BLOCO;
+/// Na dúvida, ela não mostra que ouviu, e o comando precisa vir logo em seguida: 2,8 s.
+const PASSOS_NA_DUVIDA: usize = 35;
 
 /// O que a assistente percebeu ao ouvir mais um passo.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Percepcao {
+    /// Talvez tenha sido chamada. Quem confirma é o comando.
+    Desconfiou,
     Acordou,
     Comando(String),
     /// O tempo acabou sem um comando.
     Desistiu,
 }
 
+/// O que acontece entre a palavra e o comando.
+struct Espera {
+    escolha: Escolha,
+    /// Passos até desistir.
+    faltam: usize,
+    /// Passos desde o começo.
+    ouvidos: usize,
+    /// Maior nota da palavra, descontado o limiar. Abaixo de zero, é só uma desconfiança.
+    folga: f32,
+}
+
+impl Espera {
+    fn nova() -> Self {
+        Self {
+            escolha: Escolha::nova(PASSOS_PARA_ESCOLHER),
+            faltam: 0,
+            ouvidos: 0,
+            folga: f32::MIN,
+        }
+    }
+
+    fn certa(&self) -> bool {
+        self.folga >= 0.0
+    }
+
+    /// Ouviu a palavra, ou algo parecido com ela? Dita de novo, a palavra recomeça a contagem.
+    fn notar(&mut self, folga: f32) -> Option<Percepcao> {
+        let estava_certa = self.certa();
+        if folga < if estava_certa { 0.0 } else { -DUVIDA } {
+            return None;
+        }
+        let cresceu = folga > self.folga;
+        self.folga = self.folga.max(folga);
+        if self.certa() {
+            self.faltam = PASSOS_PARA_O_COMANDO;
+            (!estava_certa).then_some(Percepcao::Acordou)
+        } else {
+            self.faltam = PASSOS_NA_DUVIDA;
+            cresceu.then_some(Percepcao::Desconfiou)
+        }
+    }
+}
+
 /// Espera pela palavra de ativação e, depois dela, por um comando.
+///
+/// Com a TV alta, a palavra pode chegar pela metade. Se a nota fica pouco abaixo do limiar, a assistente continua
+/// quieta, mas presta atenção: um comando claro logo depois confirma que era com ela.
 #[derive(Default)]
 pub struct Assistente {
     /// Soma ao limiar da ativação: acima de zero, acorda menos.
     pub rigor: f32,
     ativacao: Option<Vigia>,
     comandos: Option<Vigia>,
-    /// Enquanto espera o comando, guarda também os passos que faltam para desistir.
-    acordada: Option<(Escolha, usize)>,
+    espera: Option<Espera>,
 }
 
 impl Assistente {
@@ -195,12 +254,12 @@ impl Assistente {
     }
 
     pub fn acordada(&self) -> bool {
-        self.acordada.is_some()
+        self.espera.as_ref().is_some_and(Espera::certa)
     }
 
     /// Esquece o que ouviu, mas não o que aprendeu.
     pub fn esquecer(&mut self) {
-        self.acordada = None;
+        self.espera = None;
         for vigia in [&mut self.ativacao, &mut self.comandos]
             .into_iter()
             .flatten()
@@ -210,21 +269,37 @@ impl Assistente {
     }
 
     pub fn ouvir(&mut self, passo: &Passo) -> Option<Percepcao> {
-        // Ouve os comandos sempre, para já conhecer o que veio antes quando a ativação acontecer.
-        let palpite = self
-            .comandos
-            .as_mut()
-            .and_then(|vigia| vigia.ouvir(passo, 0.0));
-        let Some((escolha, faltam)) = &mut self.acordada else {
-            self.ativacao.as_mut()?.ouvir(passo, self.rigor)?;
-            self.acordada = Some((Escolha::nova(PASSOS_PARA_ESCOLHER), PASSOS_PARA_O_COMANDO));
-            return Some(Percepcao::Acordou);
+        // Os dois ouvem sempre, para já conhecerem o que veio antes quando a vez de cada um chegar.
+        let comando = self.comandos.as_mut().and_then(|vigia| vigia.ouvir(passo));
+        let palavra = self.ativacao.as_mut()?.ouvir(passo);
+        let folga = palavra.map_or(f32::MIN, |palpite| palpite.nota - self.rigor);
+
+        let Some(espera) = &mut self.espera else {
+            let mut espera = Espera::nova();
+            let percepcao = espera.notar(folga)?;
+            self.espera = Some(espera);
+            return Some(percepcao);
         };
-        *faltam -= 1;
-        let mut escolhido = escolha.ouvir(palpite);
-        if *faltam == 0 {
-            escolhido = escolhido.or(escolha.melhor);
+        let percepcao = espera.notar(folga);
+        espera.faltam -= 1;
+        espera.ouvidos += 1;
+        let minima = if espera.certa() { 0.0 } else { FOLGA_NA_DUVIDA };
+        let comando = comando.filter(|palpite| palpite.nota >= minima);
+        if comando.is_some() && !espera.certa() && espera.ouvidos < PASSOS_DE_UM_COMANDO {
+            // O que parecia a palavra era o começo do próprio comando, dito sem chamar ninguém.
+            self.espera = None;
+            return None;
+        }
+        let mut escolhido = espera.escolha.ouvir(comando);
+        if espera.faltam == 0 {
+            escolhido = escolhido.or(espera.escolha.melhor);
         } else if escolhido.is_none() {
+            return percepcao;
+        }
+
+        if escolhido.is_none() && !espera.certa() {
+            // Não era com ela. Como ninguém viu a desconfiança, ela também não conta.
+            self.espera = None;
             return None;
         }
         self.esquecer();
@@ -240,6 +315,10 @@ impl Assistente {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use fastrand::Rng;
+
+    use crate::apoio::{self, LIGA, PALAVRA, falar, gravacao};
+    use crate::atributos::Extrator;
 
     fn ouvir(escolha: &mut Escolha, notas: &[Option<(usize, f32)>]) -> Vec<Option<usize>> {
         let palpites = notas
@@ -259,6 +338,72 @@ mod testes {
             [None, None, None, Some(1), Some(1)]
         );
         assert_eq!(ouvir(&mut Escolha::nova(0), &notas)[1], Some(0));
+    }
+
+    #[test]
+    fn a_palavra_repetida_recomeca_a_contagem() {
+        let mut espera = Espera::nova();
+        assert_eq!(espera.notar(-DUVIDA - 0.1), None);
+        assert_eq!(espera.notar(-2.0), Some(Percepcao::Desconfiou));
+        assert_eq!((espera.certa(), espera.faltam), (false, PASSOS_NA_DUVIDA));
+
+        espera.faltam = 3;
+        assert_eq!(espera.notar(-2.5), None);
+        assert_eq!(espera.faltam, PASSOS_NA_DUVIDA);
+
+        assert_eq!(espera.notar(1.0), Some(Percepcao::Acordou));
+        espera.faltam = 3;
+        assert_eq!(espera.notar(-1.0), None);
+        assert_eq!((espera.certa(), espera.faltam), (true, 3));
+        assert_eq!(espera.notar(0.5), None);
+        assert_eq!(espera.faltam, PASSOS_PARA_O_COMANDO);
+    }
+
+    #[test]
+    fn na_duvida_so_se_mostra_se_vier_um_comando_claro() {
+        let (Some(modelos), Some(treinados)) = (apoio::modelos(), apoio::treinados()) else {
+            return;
+        };
+        let sorte = &mut Rng::with_seed(30);
+        let (palavra, liga) = (falar(PALAVRA, sorte), falar(LIGA, sorte));
+        let passos = |falas: &[(f32, Vec<f32>)]| {
+            Extrator::novo(modelos.clone()).passos(&gravacao(10, falas))
+        };
+        let so_a_palavra = passos(&[(2.0, palavra.clone())]);
+        let so_o_comando = passos(&[(3.0, liga.clone())]);
+        let conversa = passos(&[(2.0, palavra), (3.0, liga)]);
+
+        let (ativacao, comandos) = (&treinados.palavra.0, &treinados.comandos.0);
+        let na_escala: Vec<Passo> = conversa
+            .iter()
+            .map(|passo| ativacao.escala.aplicar(passo))
+            .collect();
+        let pico = ativacao
+            .palpites(&na_escala)
+            .iter()
+            .fold(f32::MIN, |pico, palpite| pico.max(palpite.nota));
+        let ouvir = |passos: &[Passo], rigor: f32| -> Vec<Percepcao> {
+            let mut assistente = Assistente {
+                rigor,
+                ..Assistente::default()
+            };
+            assistente.trocar_ativacao(Some(ativacao.clone()));
+            assistente.trocar_comandos(Some(comandos.clone()));
+            passos
+                .iter()
+                .filter_map(|passo| assistente.ouvir(passo))
+                .filter(|percepcao| *percepcao != Percepcao::Desconfiou)
+                .collect()
+        };
+
+        let liga = Percepcao::Comando("liga".into());
+        assert_eq!(ouvir(&conversa, 0.0), [Percepcao::Acordou, liga.clone()]);
+        // Com este rigor, a mesma palavra fica um pouco abaixo do limiar.
+        let na_duvida = pico - ativacao.limiar + DUVIDA / 2.0;
+        assert_eq!(ouvir(&conversa, na_duvida), [liga]);
+        assert_eq!(ouvir(&so_a_palavra, na_duvida), []);
+        assert_eq!(ouvir(&so_o_comando, na_duvida), []);
+        assert_eq!(ouvir(&conversa, na_duvida + DUVIDA), []);
     }
 
     #[test]

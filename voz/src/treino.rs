@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::atributos::{BLOCO, BLOCOS_ATE_O_PRIMEIRO_PASSO, Extrator, Modelos, Passo, TAXA};
 use crate::base::{Base, PARTES};
-use crate::detector::{Detector, Escala, Escolha, PASSOS_PARA_ESCOLHER, Palpite};
+use crate::detector::{DUVIDA, Detector, Escala, Escolha, PASSOS_PARA_ESCOLHER, Palpite};
 use crate::paralelo;
 use crate::rede::{Aula, Exemplo, Plano, Rede};
-use crate::som::{self, Ambiente};
+use crate::som::{self, Ambiente, Eco};
 
 pub const GRAVACOES_DA_PALAVRA: usize = 6;
 pub const GRAVACOES_POR_COMANDO: usize = 3;
@@ -38,6 +38,11 @@ const RODIZIOS: usize = 4;
 const CONVERSA: f32 = 10.0;
 /// Depois de acordar, o detector fica 2 s sem acordar de novo.
 const DESCANSO: usize = 25;
+/// Quantas vezes por hora a fala comum pode fazer a assistente desconfiar. Sem um comando claro logo depois, a
+/// desconfiança passa sem que ninguém perceba.
+const DESCONFIANCAS_POR_HORA: f32 = 40.0;
+/// Som de fundo de cada cena, em amostras.
+const FUNDO: usize = 4 * TAXA;
 const PASSOS_POR_HORA: f32 = 3600.0 * TAXA as f32 / BLOCO as f32;
 
 /// Avisa a etapa e quanto dela já foi feito, de 0 a 1.
@@ -148,7 +153,8 @@ impl Estudio<'_> {
         }
     }
 
-    /// Uma variação para o treino: ritmo, fundo, eco e volume sorteados.
+    /// Uma variação para o treino: ritmo, fundo, eco e volume sorteados. O fundo vai do silêncio à TV tão alta quanto
+    /// a voz.
     fn variar(&self, antes: Option<&[f32]>, fala: &[f32], sorte: &mut Rng) -> Trecho {
         let entre = |de: f32, ate: f32, sorte: &mut Rng| de + (ate - de) * sorte.f32();
         let ritmo = f64::from(entre(0.93, 1.07, sorte));
@@ -159,14 +165,16 @@ impl Estudio<'_> {
         let conversa = &self.material.base.fundo[..self.fundo_de_teste()];
         let fundo = match sorte.f32() {
             ..0.2 => None,
-            ..0.44 => Some(som::ruido(4 * TAXA, sorte)),
+            ..0.44 => Some(som::ruido(FUNDO, sorte)),
+            ..0.64 => Some(som::musica(FUNDO, sorte)),
+            ..0.83 => Some(com_musica(pedaco(conversa, sorte), sorte)),
             _ => Some(pedaco(conversa, sorte).to_vec()),
         };
         let ambiente = Ambiente {
             fundo: fundo
                 .as_deref()
-                .map(|fundo| (fundo, entre(2.0, 30.0, sorte))),
-            eco: (sorte.f32() > 0.4).then(|| entre(0.15, 0.6, sorte)),
+                .map(|fundo| (fundo, entre(0.0, 30.0, sorte))),
+            eco: (sorte.f32() < 0.8).then(|| Eco::sorteado(sorte)),
             volume: entre(-42.0, -16.0, sorte),
         };
         self.preparar(antes.as_deref(), &fala, &ambiente, sorte)
@@ -183,7 +191,7 @@ impl Estudio<'_> {
         let conversa = &self.material.base.fundo[self.fundo_de_teste()..];
         let ambiente = Ambiente {
             fundo: com_conversa.then(|| (pedaco(conversa, sorte), CONVERSA)),
-            eco: Some(0.2 + 0.3 * sorte.f32()),
+            eco: Some(Eco::sorteado(sorte)),
             volume: -42.0 + 26.0 * sorte.f32(),
         };
         self.preparar(antes, fala, &ambiente, sorte)
@@ -225,21 +233,41 @@ impl Estudio<'_> {
             .collect()
     }
 
-    fn detector(&self, frases: Vec<String>, rede: Rede, limiar: f32) -> Detector {
+    fn detector(&self, frases: Vec<String>, redes: Vec<Rede>) -> Detector {
         Detector {
             frases,
             janela: self.janela,
             escala: self.escala.clone(),
-            rede,
-            limiar,
+            redes,
+            limiar: 0.0,
         }
     }
 }
 
 fn pedaco<'a>(som: &'a [f32], sorte: &mut Rng) -> &'a [f32] {
-    let tamanho = (4 * TAXA).min(som.len());
+    let tamanho = FUNDO.min(som.len());
     let comeco = sorte.usize(..=som.len() - tamanho);
     &som[comeco..comeco + tamanho]
+}
+
+/// A TV costuma tocar música embaixo da fala.
+fn com_musica(fala: &[f32], sorte: &mut Rng) -> Vec<f32> {
+    let mut som = fala.to_vec();
+    som::padronizar(&mut som);
+    let forca = 0.3 + 0.7 * sorte.f32();
+    som.iter_mut()
+        .zip(som::musica(fala.len(), sorte))
+        .for_each(|(amostra, musica)| *amostra += forca * musica);
+    som
+}
+
+/// Junta à rede definitiva, a última, as que serviram para a prova.
+fn reunir(mut detectores: Vec<Detector>) -> Detector {
+    let mut detector = detectores.pop().expect("a última rede é a definitiva");
+    detector
+        .redes
+        .extend(detectores.into_iter().flat_map(|outro| outro.redes));
+    detector
 }
 
 /// A janela cobre a frase mais longa, com folga.
@@ -397,7 +425,7 @@ pub fn palavra(
         redes.len() * plano.rodadas,
         avisar,
     );
-    let mut detectores = paralelo::mapear(&redes, |&rodizio| {
+    let detectores = paralelo::mapear(&redes, |&rodizio| {
         let exemplos = variacoes
             .iter()
             .filter(|((qual, parecida, _), _)| {
@@ -422,9 +450,8 @@ pub fn palavra(
         let rede = Rede::aprender(&aula, &plano, rodizio.unwrap_or(RODIZIOS) as u64, &|| {
             etapa.avancar()
         });
-        estudio.detector(vec![nome.to_owned()], rede, 0.0)
+        estudio.detector(vec![nome.to_owned()], vec![rede])
     });
-    let mut detector = detectores.pop().expect("a última rede é a definitiva");
 
     avisar("Conferindo os resultados", 0.0);
     // Maior nota de cada fala de teste e notas de toda a fala comum que ficou de fora.
@@ -471,12 +498,13 @@ pub fn palavra(
         .sum::<usize>() as f32
         / PASSOS_POR_HORA;
 
-    // O limiar mais baixo com até uma ativação sem querer a cada duas horas.
-    let candidatos = (2..=12).map(|meio| meio as f32 / 2.0);
-    detector.limiar = candidatos
-        .clone()
-        .find(|&limiar| sem_querer(limiar) as f32 <= horas / 2.0)
+    // Contar as desconfianças, que são muitas, é mais seguro do que contar as raras vezes em que ela acordaria.
+    let desconfia_em = (-32..=24)
+        .map(|quarto| quarto as f32 / 4.0)
+        .find(|&nota| sem_querer(nota) as f32 <= horas * DESCONFIANCAS_POR_HORA)
         .unwrap_or(6.0);
+    let mut detector = reunir(detectores);
+    detector.limiar = desconfia_em + DUVIDA;
     let placar = |tipo: usize| {
         let mut placar = Placar::default();
         provas
@@ -584,7 +612,7 @@ pub fn comandos(
         redes.len() * plano.rodadas,
         avisar,
     );
-    let mut detectores = paralelo::mapear(&redes, |&rodizio| {
+    let detectores = paralelo::mapear(&redes, |&rodizio| {
         let vistos = pedidos
             .iter()
             .zip(&trechos)
@@ -615,11 +643,9 @@ pub fn comandos(
         });
         estudio.detector(
             comandos.iter().map(|comando| comando.id.clone()).collect(),
-            rede,
-            0.0,
+            vec![rede],
         )
     });
-    let detector = detectores.pop().expect("a última rede é a definitiva");
 
     avisar("Conferindo os resultados", 0.0);
     let provas = paralelo::mapear(&gravacoes, |&(classe, qual)| {
@@ -663,7 +689,7 @@ pub fn comandos(
         sem_querer: 0,
         horas: 0.0,
     };
-    Ok((detector, relatorio))
+    Ok((reunir(detectores), relatorio))
 }
 
 #[cfg(test)]

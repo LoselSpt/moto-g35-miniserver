@@ -1,4 +1,4 @@
-//! Guarda passos em arquivo e monta a base de fala comum, que ensina quando não acordar.
+//! Guarda passos em arquivo e monta a base de sons comuns, que ensina quando não acordar.
 
 use std::error::Error;
 use std::fs::{self, OpenOptions};
@@ -10,13 +10,15 @@ use fastrand::Rng;
 
 use crate::atributos::{BLOCO, Extrator, Modelos, Passo, TAMANHO, TAXA};
 use crate::paralelo;
-use crate::som::{self, Ambiente};
+use crate::som::{self, Ambiente, Eco};
 
 /// Cada número é guardado em 16 bits, com esta precisão.
 const PRECISAO: f32 = 256.0;
 /// A base é dividida para que o treino possa se testar em falas que não viu.
 pub const PARTES: usize = 8;
 const SEGUNDOS_DE_FUNDO: usize = 240;
+/// O número muda quando a base passa a ser montada de outro jeito.
+const ARQUIVO: &str = "base-2.bin";
 
 fn para_bytes(passos: &[Passo]) -> Vec<u8> {
     passos
@@ -59,7 +61,8 @@ pub fn ler(arquivo: &Path) -> io::Result<Vec<Passo>> {
     }
 }
 
-/// Fala comum em português: em passos, para ensinar o que ignorar, e em som, para imitar a TV ao fundo.
+/// Fala comum em português e música: em passos, para ensinar o que ignorar. Parte da fala também fica em som, para
+/// imitar a TV ao fundo.
 pub struct Base {
     pub partes: Vec<Vec<Passo>>,
     pub fundo: Vec<f32>,
@@ -67,7 +70,7 @@ pub struct Base {
 
 impl Base {
     pub fn abrir(pasta: &Path) -> Result<Self, Box<dyn Error + Send + Sync>> {
-        let arquivo = pasta.join("base.bin");
+        let arquivo = pasta.join(ARQUIVO);
         let passos =
             de_bytes(&fs::read(&arquivo).map_err(|erro| format!("{}: {erro}", arquivo.display()))?);
         if passos.len() < PARTES {
@@ -128,7 +131,7 @@ impl Base {
                 .collect::<Vec<_>>()
         });
         fs::create_dir_all(destino)?;
-        fs::write(destino.join("base.bin"), para_bytes(&passos.concat()))?;
+        fs::write(destino.join(ARQUIVO), para_bytes(&passos.concat()))?;
 
         let mut fundo: Vec<f32> = falas.concat();
         fundo.truncate(SEGUNDOS_DE_FUNDO * TAXA);
@@ -138,25 +141,31 @@ impl Base {
     }
 }
 
-/// Como a fala chegaria ao celular: com volume, eco e ruído variados.
+/// Como a fala chegaria ao celular: com volume, eco e ruído variados. O eco é o mesmo que o treino usa na palavra.
+/// Se só a palavra tivesse eco, a rede aprenderia a acordar com o eco.
 fn ouvir(fala: &[f32], sorte: &mut Rng) -> Vec<f32> {
     let ambiente = Ambiente {
         fundo: None,
-        eco: sorte.bool().then(|| 0.2 + 0.4 * sorte.f32()),
+        eco: (sorte.f32() < 0.8).then(|| Eco::sorteado(sorte)),
         volume: -42.0 + 26.0 * sorte.f32(),
     };
     som::encenar(fala, 0, 0, &ambiente, sorte).som
 }
 
-/// Meio minuto de sala vazia, do quase silêncio ao ventilador ligado.
+/// Meio minuto de sala vazia, do quase silêncio ao ventilador ligado, e meio minuto de música.
 fn sem_fala(sorte: &mut Rng) -> Vec<f32> {
-    (0..6)
-        .flat_map(|_| {
-            let mut som = som::ruido(5 * TAXA, sorte);
-            som::ajustar_volume(&mut som, -80.0 + 55.0 * sorte.f32());
-            som
-        })
-        .collect()
+    let vazia = (0..6).flat_map(|_| {
+        let mut som = som::ruido(5 * TAXA, sorte);
+        som::ajustar_volume(&mut som, -80.0 + 55.0 * sorte.f32());
+        som
+    });
+    let mut som: Vec<f32> = vazia.collect();
+    for _ in 0..6 {
+        let mut musica = som::musica(5 * TAXA, sorte);
+        som::ajustar_volume(&mut musica, -45.0 + 28.0 * sorte.f32());
+        som.extend(musica);
+    }
+    som
 }
 
 #[cfg(test)]

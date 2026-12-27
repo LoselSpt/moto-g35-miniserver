@@ -14,7 +14,7 @@ use miniserver_voz::atributos::{BLOCO, Extrator, Modelos, Passo, TAXA};
 use miniserver_voz::base::Base;
 use miniserver_voz::detector::{Assistente, Detector, Percepcao};
 use miniserver_voz::paralelo;
-use miniserver_voz::som::{self, Ambiente};
+use miniserver_voz::som::{self, Ambiente, Eco};
 use miniserver_voz::treino::{self, Comando, Material};
 
 type Resultado<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -117,13 +117,15 @@ fn main() -> Resultado<()> {
         let mut trocas = BTreeMap::new();
         let (mut acordou, mut certas) = (0, 0);
         for ((certo, _), percepcoes) in falas.iter().zip(&conversas) {
-            acordou += usize::from(!percepcoes.is_empty());
-            match percepcoes.get(1) {
-                Some(Percepcao::Comando(ouvido)) if ouvido == certo => certas += 1,
-                Some(Percepcao::Comando(ouvido)) => {
-                    *trocas.entry((*certo, ouvido.clone())).or_insert(0) += 1
-                }
-                _ => {}
+            acordou += usize::from(percepcoes.contains(&Percepcao::Acordou));
+            let comando = percepcoes.iter().find_map(|percepcao| match percepcao {
+                Percepcao::Comando(ouvido) => Some(ouvido),
+                _ => None,
+            });
+            match comando {
+                Some(ouvido) if ouvido == certo => certas += 1,
+                Some(ouvido) => *trocas.entry((*certo, ouvido.clone())).or_insert(0) += 1,
+                None => {}
             }
         }
         let trocadas: usize = trocas.values().sum();
@@ -165,7 +167,7 @@ impl Sala<'_> {
         let comeco = sorte.usize(..self.fundo.len() - 7 * TAXA);
         let ambiente = Ambiente {
             fundo: relacao.map(|relacao| (&self.fundo[comeco..], relacao)),
-            eco: Some(0.2 + 0.3 * sorte.f32()),
+            eco: Some(Eco::sorteado(sorte)),
             volume: -42.0 + 26.0 * sorte.f32(),
         };
         let mut cena = som::encenar(
@@ -190,7 +192,9 @@ impl Sala<'_> {
             let mut assistente = Assistente::default();
             assistente.trocar_ativacao(Some(ativacao.clone()));
             let passos = self.encenar(fala, relacao, &mut Rng::with_seed(*vez as u64 + 5000));
-            passos.iter().any(|passo| assistente.ouvir(passo).is_some())
+            passos
+                .iter()
+                .any(|passo| assistente.ouvir(passo) == Some(Percepcao::Acordou))
         });
         acordou.into_iter().filter(|&acordou| acordou).count()
     }
