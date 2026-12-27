@@ -169,6 +169,8 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | `am force-stop com.termux` | Sem queda |
 | Derrubar guardião e serviços, depois rodar `religar-moto-server.ps1` | Servidor de volta |
 | Reiniciar o celular sem cabo | Não voltou em 7 min; foi religado manualmente |
+| 8 min e meio com a tela apagada, lendo a API pelo Tailscale | 17 de 17 leituras completas |
+| 10 min com a tela ligada, com o Termux:API encerrado 6 vezes pelo Android | 18 de 18 leituras com bateria |
 | Matar a API com `kill -9` | De volta em 11 s |
 | Sensor de bateria travado, simulado no aparelho | A API respondeu com `bateria: null` e encerrou o comando |
 | Scripts do PC com `adb` e `ssh` simulados | Queda, retorno, configuração ausente e aparelho ausente OK |
