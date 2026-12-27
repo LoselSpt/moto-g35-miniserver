@@ -26,7 +26,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | :--- | :--- |
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
-| Acesso de fora de casa pelo Tailscale | Em operação |
+| Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
 | APIs, bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
 
@@ -335,6 +335,7 @@ OK: server-watchdog.sh (PID 8868)
 
 ## Próximos passos
 
+- [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
 - [ ] Instalar o Java 17 e publicar a primeira API Spring Boot em `Programas/apis`
 - [ ] Registrar bateria, temperatura e memória em `Relatorios/saude`
 - [ ] Medir a estabilidade por semanas
