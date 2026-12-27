@@ -1,21 +1,29 @@
-# Compila e testa a API de saude, envia o .jar ao celular e troca a versao em uso.
+# Testa e compila a API de saude, envia o programa ao celular e troca a versao em uso.
 # Quem sobe a versao nova e o server-watchdog.sh, em ate 30 s.
 $ErrorActionPreference = "Stop"
 $cfg = & "$PSScriptRoot\config.ps1"
 $scp = Join-Path (Split-Path $cfg.Ssh) 'scp.exe'
-$api = (Resolve-Path "$PSScriptRoot\..\api").Path
+$alvo = 'aarch64-unknown-linux-musl'
 
-Write-Host "Compilando e testando..."
-& "$api\mvnw.cmd" -q -f "$api\pom.xml" verify
-if ($LASTEXITCODE -ne 0) { throw "A compilacao ou os testes falharam. Nada foi enviado ao celular." }
+# O cargo le a configuracao do projeto a partir da pasta atual.
+Push-Location "$PSScriptRoot\..\api"
+try {
+    Write-Host "Testando e compilando..."
+    cargo test --quiet
+    if ($LASTEXITCODE -ne 0) { throw "Os testes falharam. Nada foi enviado ao celular." }
+    cargo build --quiet --release --target $alvo
+    if ($LASTEXITCODE -ne 0) { throw "A compilacao falhou. Nada foi enviado ao celular." }
 
-Write-Host "Enviando ao celular..."
-& $scp -q "$api\target\miniserver-api.jar" moto-host:miniserver-api.jar.novo
-if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel enviar o .jar por SSH." }
+    Write-Host "Enviando ao celular..."
+    & $scp -q "target\$alvo\release\miniserver-api" moto-host:miniserver-api.novo
+    if ($LASTEXITCODE -ne 0) { throw "Nao foi possivel enviar a API por SSH." }
+} finally {
+    Pop-Location
+}
 
-# O .jar fica dentro do Ubuntu, por isso a copia final passa pelo proot-distro.
-& $cfg.Ssh moto-host 'set -e; . ~/miniserver.env; proot-distro login ubuntu --user $MINISERVER_USER -- install -D -m 644 ~/miniserver-api.jar.novo $MINISERVER_API_JAR; rm ~/miniserver-api.jar.novo; pkill -f ''^java .*miniserver-api\.jar'' || true'
-if ($LASTEXITCODE -ne 0) { throw "O celular nao aceitou o .jar. Confira MINISERVER_API_JAR em ~/miniserver.env." }
+# A API fica dentro do Ubuntu, por isso a copia final passa pelo proot-distro.
+& $cfg.Ssh moto-host 'set -e; . ~/miniserver.env; proot-distro login ubuntu --user $MINISERVER_USER -- install -D -m 755 ~/miniserver-api.novo $MINISERVER_API; rm ~/miniserver-api.novo; pkill -f ''^[^ ]*/miniserver-api$'' || true'
+if ($LASTEXITCODE -ne 0) { throw "O celular nao aceitou a API. Confira MINISERVER_API em ~/miniserver.env." }
 
 Write-Host "Esperando a API responder (ate 90 s)..."
 $limite = (Get-Date).AddSeconds(90)
