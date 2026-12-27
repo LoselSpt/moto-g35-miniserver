@@ -83,7 +83,9 @@ pub fn entender(texto: &str, comandos: &[Comando], musicas: &[Musica]) -> Option
     let pedida = || (0..=SOBRA).find_map(|sobra| musica(&assunto, sobra));
     match onde {
         Onde::YouTube => Some(Intencao::Pesquisar(texto)),
-        Onde::Spotify => pedida().or(Some(Intencao::TocarSemLink(texto))),
+        Onde::Spotify => pedida()
+            .or_else(|| musica(&sem_no(&assunto), 0))
+            .or(Some(Intencao::TocarSemLink(texto))),
         // "Coloca na TV ao vivo" é um comando, e não uma música.
         Onde::TantoFaz => pedida()
             .or_else(comando_com_sobra)
@@ -92,7 +94,8 @@ pub fn entender(texto: &str, comandos: &[Comando], musicas: &[Musica]) -> Option
 }
 
 /// O item que soa como o fim do que foi dito, sem contar a `sobra`. O começo pode ter a palavra que acorda ou rodeios,
-/// como em "uma música da Anitta".
+/// como em "uma música da Anitta". Se mais de um servir, vale o que mais se parece com a frase inteira: "This Is
+/// Coldplay" também termina com "Coldplay".
 fn mais_parecido<'a, T>(
     palavras: &[&str],
     sobra: usize,
@@ -104,16 +107,11 @@ fn mais_parecido<'a, T>(
     let finais: Vec<String> = (0..palavras.len().min(PALAVRAS_ANTES_DO_PEDIDO))
         .map(|inicio| palavras[inicio..].join(" "))
         .collect();
-    let nota = |item| {
-        let notas = finais.iter().map(|dito| semelhanca(dito, item));
-        notas.fold(0.0, f32::max)
-    };
+    let frase = finais.first()?;
     itens
         .iter()
-        .map(|item| (nota(item), item))
-        .filter(|(nota, _)| *nota >= corte)
-        .max_by(|(a, _), (b, _)| a.total_cmp(b))
-        .map(|(_, item)| item)
+        .filter(|item| finais.iter().any(|dito| semelhanca(dito, item) >= corte))
+        .max_by(|a, b| semelhanca(frase, a).total_cmp(&semelhanca(frase, b)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,6 +199,18 @@ fn sem_ligacoes<'a, 'b>(assunto: &'b [&'a str]) -> &'b [&'a str] {
         .take_while(|palavra| LIGACOES.contains(palavra))
         .count();
     &assunto[sobras..]
+}
+
+/// Em "toca Izanos Spotify", o "no" grudou no nome.
+fn sem_no<'a>(assunto: &[&'a str]) -> Vec<&'a str> {
+    let mut assunto = assunto.to_vec();
+    if let Some(ultima) = assunto.last_mut() {
+        let nome = ["nos", "no", "nu"]
+            .iter()
+            .find_map(|no| ultima.strip_suffix(no));
+        *ultima = nome.unwrap_or(ultima);
+    }
+    assunto
 }
 
 /// Letras minúsculas sem acento e números, separados por espaço.
@@ -345,6 +355,7 @@ mod testes {
         });
         let musicas = [
             "Marília Mendonça",
+            "This Is Coldplay",
             "Coldplay",
             "Billie Eilish",
             "Matheus & Kauan",
@@ -407,6 +418,10 @@ mod testes {
             ("Toca uma música da Anita, por favor", "Anitta"),
             ("Toca a minha playlist de treino", "Treino"),
             ("Computador, Coldplay", "Coldplay"),
+            ("Toca Coldplay no Spotify", "Coldplay"),
+            ("Toca dizes codeplay", "This Is Coldplay"),
+            ("Toca dis is codeplay nos Patifai", "This Is Coldplay"),
+            ("Toca Izanos Spotify", "Iza"),
             ("Toca Matheus e Kauan ao vivo", "Matheus & Kauan"),
         ] {
             let certo = Some(Intencao::Tocar(musica(nome)));

@@ -128,11 +128,11 @@ Também medi só a parte de entender o texto, com 240 pedidos ditos por duas voz
 
 | Som | Artista certo | Pesquisa certa |
 | :--- | :--- | :--- |
-| Limpo | 49 de 56 | 24 de 24 |
-| Sala com eco | 45 de 56 | 23 de 24 |
+| Limpo | 51 de 56 | 24 de 24 |
+| Sala com eco | 46 de 56 | 23 de 24 |
 | Sala com eco e música 10 dB abaixo da voz | 44 de 56 | 22 de 24 |
 
-Uma pesquisa conta como certa quando a maioria das palavras saiu igual: "gameplay de Valorant" virou "gameplay de valora", e o YouTube costuma entender. Nenhum pedido virou outro artista da lista. Os que mais falharam foram Arctic Monkeys, Queen, The Weeknd, Beyoncé e Matuê.
+Uma pesquisa conta como certa quando a maioria das palavras saiu igual: "gameplay de Valorant" virou "gameplay de valora", e o YouTube costuma entender. Nenhum pedido virou outro artista da lista. Os que mais falharam foram Arctic Monkeys, Queen, The Weeknd e Beyoncé.
 
 ### O motor da palavra e dos comandos gravados
 
