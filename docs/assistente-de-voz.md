@@ -266,7 +266,7 @@ cargo run --release --example avaliar modelos <pasta da palavra> 12 <pasta das p
 - O Spotify só toca o que tiver um link guardado. O resto vira pesquisa no YouTube.
 - A pesquisa no YouTube leva uns 20 segundos e conta com as telas de sempre do aplicativo. Se o menu mudar ou a TV estiver lenta, o texto pode ir para o lugar errado.
 - Só controla TVs com Roku. Ligar a TV depende de ela manter a rede ativa em espera.
-- Os comandos gravados já funcionam com voz e TV de verdade. A pesquisa no YouTube e os links do Spotify, por enquanto, só passaram pelos testes com voz sintética e TV de mentira.
+- Os comandos gravados e a pesquisa no YouTube já funcionaram com voz e TV de verdade. Do Spotify, uma playlist e um artista abriram e tocaram sozinhos na TV, pelo botão da página. Falta conferir álbum, música e o pedido do Spotify com voz de verdade.
 
 ## Etapas
 
@@ -278,6 +278,6 @@ cargo run --release --example avaliar modelos <pasta da palavra> 12 <pasta das p
 - [x] Motor mais resistente a eco, música e TV alta
 - [x] Comandos gravados com voz e TV de verdade
 - [x] Pedidos livres, pesquisa no YouTube e links do Spotify
-- [ ] Conferir a pesquisa e os links em uma TV de verdade
+- [x] Pesquisa no YouTube e links do Spotify em uma TV de verdade
 - [ ] Som de resposta quando ela acorda
 - [ ] Aplicativo próprio na TV

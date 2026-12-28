@@ -28,7 +28,7 @@ Na prática, o projeto exercita diagnóstico por logs, processos e cgroups do Li
 | Ubuntu 26.04 LTS ARM64, SSH e Web Shell | Em operação |
 | Watchdog, guardião e religamento pelo PC | Em operação |
 | API de saúde em Rust | Em operação |
-| Assistente de voz em Rust, para comandar a TV | Em operação; falta conferir na TV a pesquisa no YouTube e os links do Spotify |
+| Assistente de voz em Rust, para comandar a TV | Em operação |
 | Acesso de fora de casa pelo Tailscale | Conectado, falta testar de outra rede |
 | Túnel público da Cloudflare | Opcional, desligado por padrão |
 | Bots, sites e jogos | Pastas prontas, nenhum serviço publicado ainda |
@@ -181,6 +181,8 @@ O reinício é o ponto fraco. Sem root, a depuração sem fio volta desligada e 
 | Matar a assistente de voz com `kill -9` | De volta em 24 s, com a configuração mantida |
 | Palavra e comando em voz sintética, no aparelho, com microfone e TV de mentira | 24 de 24 entendidos, e a TV recebeu exatamente os pedidos esperados |
 | Pedidos de todo tipo em voz sintética, no aparelho, com uma TV de mentira falando ao fundo | 21 de 25 atendidos na primeira tentativa |
+| Pesquisa no YouTube por voz, em uma TV de verdade | O texto apareceu na pesquisa |
+| Links do Spotify pelo botão da página, em uma TV de verdade | A playlist e o artista abriram e começaram a tocar sozinhos |
 | Testes automatizados da assistente, no PC | 65 de 65 |
 | Aviso de microfone silenciado, simulado, com a tela apagada e com ela acesa | O guardião mostrou o Termux uma vez e deixou a tela como estava |
 | Sensor de bateria travado, simulado no aparelho | A API respondeu em 10 s com `bateria: null` e encerrou o comando |
@@ -375,7 +377,7 @@ OK: server-watchdog.sh (PID 23071)
 ## Próximos passos
 
 - [ ] Testar o Tailscale de outra rede e depois de um reinício do celular
-- [ ] Conferir na TV a pesquisa no YouTube e os links do Spotify pedidos por voz
+- [ ] Conferir na TV um link do Spotify pedido por voz
 - [ ] Guardar o histórico da API de saúde em um banco
 - [ ] Medir a estabilidade por semanas
 
