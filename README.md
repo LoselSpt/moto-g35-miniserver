@@ -49,10 +49,10 @@ flowchart TB
 
     subgraph CEL[" "]
         CF["cloudflared<br/>túnel opcional"]
-        TTYD["ttyd, o Web Shell<br/>porta 7681"]
-        SSHD["sshd<br/>porta 8022"]
-        API["API de saúde<br/>porta 8080"]
-        VOZ["Assistente de voz<br/>porta 8081, comanda a TV"]
+        TTYD["ttyd, o Web Shell"]
+        SSHD["sshd"]
+        API["API de saúde"]
+        VOZ["Assistente de voz<br/>comanda a TV"]
         UBU["Ubuntu 26.04 em proot<br/>tmux e aplicações"]
     end
 
@@ -108,15 +108,17 @@ sshd, ttyd, watchdog  0::/uid_0/pid_8692        cgroup do adbd
 
 ### Formas de acesso
 
-| Acesso | Porta | Uso |
-| :--- | :--- | :--- |
-| **SSH** | 8022 | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
-| **Web Shell** | 7681 | Terminal pelo navegador, com usuário e senha. |
-| **API de saúde** | 8080 | `GET /saude` devolve bateria, temperatura e memória em JSON. Veja [`docs/api-saude.md`](docs/api-saude.md). |
-| **Assistente de voz** | 8081 | Página para ensinar a palavra e os comandos, ligar a escuta e pedir por escrito. Veja [`docs/assistente-de-voz.md`](docs/assistente-de-voz.md). |
-| **Tailscale** | 8022, 7681, 8080 e 8081 | Os mesmos acessos fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
-| **Túnel Cloudflare** | nenhuma no roteador | Web Shell em qualquer navegador, por HTTPS. Alternativa ao Tailscale, desligada por padrão. |
-| **scrcpy** | 5555 | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
+| Acesso | Uso |
+| :--- | :--- |
+| **SSH** | Terminal e arquivos (`scp`, `sftp`). É o caminho principal. |
+| **Web Shell** | Terminal pelo navegador, com usuário e senha. |
+| **API de saúde** | `GET /saude` devolve bateria, temperatura e memória em JSON. Veja [`docs/api-saude.md`](docs/api-saude.md). |
+| **Assistente de voz** | Página para ensinar a palavra e os comandos, ligar a escuta e pedir por escrito. Veja [`docs/assistente-de-voz.md`](docs/assistente-de-voz.md). |
+| **Tailscale** | Os mesmos acessos fora de casa, por rede privada. Atravessa NAT duplo e CGNAT sem abrir porta no roteador. |
+| **Túnel Cloudflare** | Web Shell em qualquer navegador, por HTTPS, sem abrir porta no roteador. Alternativa ao Tailscale, desligada por padrão. |
+| **scrcpy** | Tela, teclado e mouse do celular no PC. Veja [`docs/controle-total-lan.md`](docs/controle-total-lan.md). |
+
+As portas ficam só em `config/miniserver.env`, que o Git ignora.
 
 ### Hardware
 
@@ -137,7 +139,7 @@ São quatro níveis, e cada um cobre a falha do anterior:
 1. **Watchdog, a cada 30 s:** sobe de novo o `sshd`, o `ttyd`, a API, a assistente de voz ou o `cloudflared` quando um deles cai.
 2. **Guardião, a cada 15 s:** religa o watchdog, desfaz a restrição de segundo plano, recria o serviço do Termux e libera o microfone quando o Android o silencia.
 3. **O próprio celular, no boot e a cada 15 min:** o `start-guard.sh` religa o guardião pelo Shizuku ou, se ele não estiver ativo, pelo ADB local.
-4. **PC, a cada 1 h:** a tarefa agendada testa a porta 8022 e, se ela não responder, reinstala e inicia o guardião por ADB.
+4. **PC, a cada 1 h:** a tarefa agendada testa o SSH e, se ele não responder, reinstala e inicia o guardião por ADB.
 
 ```mermaid
 %%{init: {"sequence": {"mirrorActors": false}}}%%
@@ -308,8 +310,8 @@ powershell -ExecutionPolicy Bypass -File pc\religar-moto-server.ps1
 | Entrar no Ubuntu | `ssh moto` |
 | Entrar no Termux | `ssh moto-host` |
 | Ver o estado dos serviços | `pc\gerenciar-shell-remoto.ps1` |
-| Ver bateria, temperatura e memória | `curl.exe http://192.0.2.10:8080/saude`, com o IP do celular |
-| Ensinar e ligar a assistente de voz | `http://192.0.2.10:8081` no navegador, com o IP do celular |
+| Ver bateria, temperatura e memória | `curl.exe http://192.0.2.10:PORTA/saude`, com o IP do celular e a porta da API |
+| Ensinar e ligar a assistente de voz | `http://192.0.2.10:PORTA` no navegador, com o IP do celular e a porta da assistente |
 | Publicar uma versão nova da API ou da assistente | `pc\publicar-api.ps1` ou `pc\publicar-voz.ps1` |
 | Reiniciar Web Shell e túnel | `pc\gerenciar-shell-remoto.ps1 -Reiniciar` |
 | Trocar a senha do Web Shell | `pc\gerenciar-shell-remoto.ps1 -NovaSenha` |
@@ -353,7 +355,7 @@ OK: server-watchdog.sh (PID 23071)
 - **API sem senha, só de leitura.** Quem está na rede local ou no Tailscale consegue ver a bateria e a memória. Ela não passa pelo túnel público.
 - **Assistente de voz sem senha.** Quem está na rede local ou no Tailscale consegue ver os últimos pedidos, ligar a escuta e comandar a TV. O som não sai do celular, e a página não devolve as gravações.
 - **Túnel público desligado por padrão.** Com `MINISERVER_TUNNEL=1`, um terminal fica exposto à internet, protegido apenas por essa senha.
-- **ADB por Wi-Fi só em rede confiável.** A porta 5555 exige uma chave autorizada no aparelho, mas fica visível para a rede.
+- **ADB por Wi-Fi só em rede confiável.** Ele exige uma chave autorizada no aparelho, mas a porta fica visível para a rede.
 - **Termux depurável.** Quem tiver acesso ADB ao aparelho consegue agir como o Termux. É o preço do `run-as`.
 - **Credencial na linha de comando do `ttyd`.** Outros processos do Termux e o usuário `shell` conseguem lê-la. Use uma senha exclusiva.
 
@@ -363,7 +365,7 @@ OK: server-watchdog.sh (PID 23071)
 
 - Depois de um reinício, o retorno automático depende do cabo USB e do PC ligado.
 - Ainda não testei se o Tailscale volta sozinho depois de um reinício. Se não voltar, a opção de VPN sempre ativa do Android é o próximo passo.
-- Reiniciar o `adbd`, por exemplo com `adb tcpip 5555`, derruba os serviços por alguns instantes.
+- Reiniciar o `adbd`, por exemplo com `adb tcpip`, derruba os serviços por alguns instantes.
 - Com a API e a assistente no ar e o servidor ocioso, sobra cerca de 1,2 GiB de RAM. Cargas pesadas, como Java com banco de dados, disputam memória com o Android.
 - A assistente de voz falha mais com a TV alta: com voz e TV no mesmo volume, acorda em 4 a 5 de cada 10 tentativas.
 - Não há Docker, `systemd` nem portas abaixo de 1024.

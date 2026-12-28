@@ -85,7 +85,7 @@ Um detalhe do boot: o watchdog iniciado pelo Termux:Boot nasce no cgroup do app 
 
 **Log completo.** Entre 05:40 e 07:19, o guardião registrou o Termux morto 27 vezes. Os serviços só reiniciaram quando o próprio guardião foi iniciado ou trocou um watchdog antigo, nunca por causa de um encerramento do Termux.
 
-**Reinício do `adbd`.** Ao ativar o ADB por Wi-Fi com `adb tcpip 5555`, o guardião e os serviços caíram. O `start-guard.sh` os religou pelo ADB local cerca de 1 min e meio depois.
+**Reinício do `adbd`.** Ao ativar o ADB por Wi-Fi com `adb tcpip`, o guardião e os serviços caíram. O `start-guard.sh` os religou pelo ADB local cerca de 1 min e meio depois.
 
 ## 7. O que continua em aberto
 

@@ -15,7 +15,7 @@ A página também aceita o pedido por escrito. Um dos botões só mostra o que e
 
 ## Ensinar
 
-Abra `http://IP_DO_CELULAR:8081` no navegador. A página segue esta ordem:
+Abra `http://IP_DO_CELULAR:PORTA` no navegador, com a porta definida em `MINISERVER_VOZ_PORT`. A página segue esta ordem:
 
 | Passo | O que fazer | Para quê |
 | :--- | :--- | :--- |
@@ -219,7 +219,7 @@ A assistente percebe em menos de 2 s, avisa na página e cria o arquivo `~/.micr
    adb shell pm grant com.termux android.permission.RECORD_AUDIO
    ```
 
-3. Preencha `MINISERVER_VOZ` em `config\miniserver.env` e reenvie a configuração, como no passo 6 da [instalação](instalacao.md#6-copiar-os-scripts-e-a-configuração). Depois, reinicie o watchdog:
+3. Preencha `MINISERVER_VOZ` e `MINISERVER_VOZ_PORT` em `config\miniserver.env` e reenvie a configuração, como no passo 6 da [instalação](instalacao.md#6-copiar-os-scripts-e-a-configuração). Depois, reinicie o watchdog:
 
    ```powershell
    ssh moto-host 'kill $(cat ~/.watchdog.pid)'   # o guardião sobe outro em até 15 s
