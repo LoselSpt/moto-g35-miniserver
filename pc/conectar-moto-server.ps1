@@ -1,7 +1,7 @@
 # Abre o Ubuntu do mini server por SSH. Prefere o cabo USB (tunel do adb) e cai para o Wi-Fi.
 param(
     [string]$HostIp = "",
-    [int]$Port = 8022,
+    [int]$Port = 0,
     [switch]$TermuxShell
 )
 
@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $cfg = & "$PSScriptRoot\config.ps1"
 $adb = $cfg.Adb
+if (-not $Port) { $Port = $cfg.SshPort }
 
 if (-not (Test-Path -LiteralPath $cfg.SshKey)) {
     throw "Chave SSH nao encontrada em: $($cfg.SshKey)"

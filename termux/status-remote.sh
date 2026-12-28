@@ -33,14 +33,14 @@ else
 fi
 
 echo "--- Web Shell local ---"
-echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:7681"
+echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:${MINISERVER_SHELL_PORT:-PORTA}"
 
 echo "--- API de saude ---"
 # A primeira leitura da bateria leva de 2 a 3 s.
-if curl -sf -m 15 http://127.0.0.1:8080/saude; then echo; else echo "Sem resposta"; fi
+if curl -sf -m 15 "http://127.0.0.1:${MINISERVER_API_PORT:-}/saude"; then echo; else echo "Sem resposta"; fi
 
 echo "--- Assistente de voz ---"
-echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:8081"
+echo "http://${MINISERVER_IP:-IP_DO_CELULAR}:${MINISERVER_VOZ_PORT:-PORTA}"
 
 echo "--- Tunel Cloudflare ---"
 if pgrep -x cloudflared >/dev/null 2>&1; then

@@ -5,7 +5,8 @@ $ErrorActionPreference = "Stop"
 $cfg = & "$PSScriptRoot\config.ps1"
 $scp = Join-Path (Split-Path $cfg.Ssh) 'scp.exe'
 $alvo = 'aarch64-unknown-linux-musl'
-$pagina = "http://$($cfg.Ip):8081"
+if (-not $cfg.VozPort) { throw 'Preencha MINISERVER_VOZ_PORT em config\miniserver.env.' }
+$pagina = "http://$($cfg.Ip):$($cfg.VozPort)"
 
 function Get-Arquivo($Endereco, $Destino, $Soma) {
     if (-not (Test-Path -LiteralPath $Destino)) {

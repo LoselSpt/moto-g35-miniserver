@@ -912,7 +912,7 @@ mod testes {
 
         async fn postar(&self, caminho: &str, dados: Value) -> (StatusCode, Value) {
             let pedido = Request::post(caminho)
-                .header(header::HOST, "192.0.2.10:8081")
+                .header(header::HOST, "192.0.2.10:1234")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(CABECALHO, "1");
             self.enviar(pedido.body(Body::from(dados.to_string())).unwrap())
@@ -920,7 +920,7 @@ mod testes {
         }
 
         async fn estado(&self) -> Value {
-            let pedido = Request::get("/estado").header(header::HOST, "mini.local:8081");
+            let pedido = Request::get("/estado").header(header::HOST, "mini.local:1234");
             self.enviar(pedido.body(Body::empty()).unwrap()).await.1
         }
     }
@@ -929,10 +929,10 @@ mod testes {
     async fn so_atende_a_propria_pagina() {
         let Some(bancada) = montar() else { return };
         for (endereco, esperado) in [
-            ("192.0.2.10:8081", StatusCode::OK),
-            ("[fd00::1]:8081", StatusCode::OK),
+            ("192.0.2.10:1234", StatusCode::OK),
+            ("[fd00::1]:1234", StatusCode::OK),
             ("mini", StatusCode::OK),
-            ("mini.exemplo.ts.net:8081", StatusCode::OK),
+            ("mini.exemplo.ts.net:1234", StatusCode::OK),
             ("site.example", StatusCode::FORBIDDEN),
             ("192.0.2.10.site.example", StatusCode::FORBIDDEN),
         ] {

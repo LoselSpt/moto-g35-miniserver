@@ -9,15 +9,13 @@ use std::net::Ipv4Addr;
 
 use tokio::net::TcpListener;
 
-const PORTA: u16 = 8080;
-
 // Uma thread só dá conta de consultas esporádicas e gasta menos memória.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let porta = match std::env::var("PORT") {
-        Ok(valor) => valor.parse()?,
-        Err(_) => PORTA,
-    };
+    // Quem escolhe a porta é a configuração do celular, e o watchdog a passa para cá.
+    let porta: u16 = std::env::var("PORT")
+        .map_err(|_| "defina a porta em PORT")?
+        .parse()?;
     let ouvinte = TcpListener::bind((Ipv4Addr::UNSPECIFIED, porta)).await?;
     println!("{} API de saúde na porta {porta}", saude::agora());
 

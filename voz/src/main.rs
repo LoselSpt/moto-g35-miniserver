@@ -1,4 +1,4 @@
-//! Serviço da assistente de voz: escuta o microfone, comanda a TV e mostra a página na porta 8081.
+//! Serviço da assistente de voz: escuta o microfone, comanda a TV e mostra a página.
 
 use std::error::Error;
 use std::io::{self, Read};
@@ -18,7 +18,6 @@ use miniserver_voz::transcricao::Transcritor;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 
-const PORTA: u16 = 8081;
 const TERMUX: &str = "/data/data/com.termux/files/home";
 
 type Resultado<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -65,10 +64,10 @@ fn escrever(modelo: &Path) -> Resultado<()> {
 async fn servir(dados: PathBuf, recursos: PathBuf) -> Resultado<()> {
     let pasta = Pasta::abrir(dados)?;
     let modelos = Arc::new(Modelos::abrir(&recursos)?);
-    let porta = match std::env::var("PORT") {
-        Ok(valor) => valor.parse()?,
-        Err(_) => PORTA,
-    };
+    // Quem escolhe a porta é a configuração do celular, e o watchdog a passa para cá.
+    let porta: u16 = std::env::var("PORT")
+        .map_err(|_| "defina a porta em PORT")?
+        .parse()?;
     let microfone =
         std::env::var("MICROFONE").unwrap_or_else(|_| format!("{TERMUX}/bin/microfone"));
     let ouvinte = TcpListener::bind((Ipv4Addr::UNSPECIFIED, porta)).await?;
