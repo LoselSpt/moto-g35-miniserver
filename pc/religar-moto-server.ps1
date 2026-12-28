@@ -37,8 +37,8 @@ $ok = $false
 foreach ($i in 1..15) {
     Start-Sleep -Seconds 2
     $c = New-Object Net.Sockets.TcpClient
-    try { $ok = $c.ConnectAsync($ip, 8022).Wait(1500) } catch { $ok = $false } finally { $c.Close() }
+    try { $ok = $c.ConnectAsync($ip, $cfg.SshPort).Wait(1500) } catch { $ok = $false } finally { $c.Close() }
     if ($ok) { break }
 }
 & $adb -s $serial shell 'tail -n 5 /data/local/tmp/moto-guard.log'
-if ($ok) { Write-Host "OK: servidor no ar em ${ip}:8022" } else { Write-Host 'FALHA: SSH nao respondeu.'; exit 1 }
+if ($ok) { Write-Host "OK: servidor no ar em ${ip}:$($cfg.SshPort)" } else { Write-Host 'FALHA: SSH nao respondeu.'; exit 1 }

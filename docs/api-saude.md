@@ -4,7 +4,7 @@ Uma API pequena em Rust que roda dentro do próprio celular e informa bateria, t
 
 ## Contrato
 
-`GET /saude`, na porta 8080:
+`GET /saude`, na porta definida em `MINISERVER_API_PORT`:
 
 ```json
 {
@@ -45,7 +45,7 @@ A primeira versão era em Java 17 com Spring Boot 3 e está no [PR nº 1](https:
 
 | Arquivo | Papel |
 | :--- | :--- |
-| `main.rs` | Abre a porta 8080. |
+| `main.rs` | Abre a porta que o watchdog passa em `PORT`. |
 | `saude.rs` | Atende o `GET /saude`, junta as leituras e reaproveita a última por 30 s. |
 | `bateria.rs` | Executa o `termux-battery-status` e converte o JSON dele. |
 | `memoria.rs` | Lê `/proc/meminfo`. |
@@ -70,7 +70,7 @@ O `server-watchdog.sh` mantém a API no ar: confere a cada 30 s e sobe de novo s
 
 1. Instale o [Rust](https://rustup.rs) no PC. No Windows, aceite também o compilador da Microsoft que o instalador oferece, porque os testes rodam no PC.
 
-2. Preencha `MINISERVER_API` em `config\miniserver.env` e reenvie a configuração, como no passo 6 da [instalação](instalacao.md#6-copiar-os-scripts-e-a-configuração). Depois, reinicie o watchdog para ele ler o valor novo:
+2. Preencha `MINISERVER_API` e `MINISERVER_API_PORT` em `config\miniserver.env` e reenvie a configuração, como no passo 6 da [instalação](instalacao.md#6-copiar-os-scripts-e-a-configuração). Depois, reinicie o watchdog para ele ler o valor novo:
 
    ```powershell
    ssh moto-host 'kill $(cat ~/.watchdog.pid)'   # o guardião sobe outro em até 15 s
@@ -93,7 +93,7 @@ cargo test
 
 Os testes não precisam do celular: comandos do sistema imitam o Termux:API, inclusive quando ele trava ou não responde. Um deles, que confere se os processos filhos foram encerrados, só roda em Linux.
 
-Para abrir a API no PC, use `cargo run`. No Windows, as duas medidas vêm como `null`, porque dependem do celular.
+Para abrir a API no PC, defina uma porta livre com `$env:PORT` e use `cargo run`. No Windows, as duas medidas vêm como `null`, porque dependem do celular.
 
 ## Etapas
 

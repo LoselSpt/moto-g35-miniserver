@@ -4,6 +4,7 @@ $ErrorActionPreference = "Stop"
 $cfg = & "$PSScriptRoot\config.ps1"
 $scp = Join-Path (Split-Path $cfg.Ssh) 'scp.exe'
 $alvo = 'aarch64-unknown-linux-musl'
+if (-not $cfg.ApiPort) { throw 'Preencha MINISERVER_API_PORT em config\miniserver.env.' }
 
 # O cargo le a configuracao do projeto a partir da pasta atual.
 Push-Location "$PSScriptRoot\..\api"
@@ -29,7 +30,7 @@ Write-Host "Esperando a API responder (ate 90 s)..."
 $limite = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $limite) {
     try {
-        Invoke-RestMethod "http://$($cfg.Ip):8080/saude" -TimeoutSec 15 | ConvertTo-Json
+        Invoke-RestMethod "http://$($cfg.Ip):$($cfg.ApiPort)/saude" -TimeoutSec 15 | ConvertTo-Json
         exit 0
     } catch {
         Start-Sleep -Seconds 3

@@ -2,7 +2,7 @@
 
 Do Moto G35 5G com Android 15 até o servidor com o guardião ativo. Os comandos em PowerShell rodam no PC, a partir da raiz do repositório. Os comandos em Bash rodam no Termux.
 
-Troque `usuario` e o IP de exemplo `192.0.2.10` pelos seus valores.
+Troque `usuario`, `PORTA_SSH` e o IP de exemplo `192.0.2.10` pelos seus valores.
 
 > **Use os builds debug do GitHub.** O guardião depende do `run-as`, que só funciona com apps depuráveis. A versão do F-Droid não serve, e as duas não podem ser misturadas, porque as assinaturas são diferentes.
 
@@ -17,6 +17,8 @@ ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\id_ed25519_miniserver"
 Copy-Item config\miniserver.env.example config\miniserver.env
 notepad config\miniserver.env
 ```
+
+No `miniserver.env`, escolha uma porta livre para cada serviço. `PORTA_SSH`, neste guia, é o valor de `MINISERVER_SSH_PORT`.
 
 Depois, copie os blocos de `config/ssh_config.example` para `~/.ssh/config`, com o seu IP, usuário e chave.
 
@@ -71,14 +73,14 @@ pkg update && pkg upgrade
 pkg install openssh proot-distro ttyd cloudflared android-tools termux-api python
 mkdir -p ~/.termux/boot
 passwd   # senha provisória, só para enviar a chave
-sshd
+sshd -p PORTA_SSH
 ```
 
 No PC, envie a chave pública e teste:
 
 ```powershell
 Get-Content "$env:USERPROFILE\.ssh\id_ed25519_miniserver.pub" |
-    ssh -p 8022 192.0.2.10 "mkdir -p ~/.ssh && tr -d '\r' >> ~/.ssh/authorized_keys"
+    ssh -p PORTA_SSH 192.0.2.10 "mkdir -p ~/.ssh && tr -d '\r' >> ~/.ssh/authorized_keys"
 ssh moto-host 'echo conectado'
 ```
 
@@ -107,12 +109,12 @@ proot-distro login ubuntu --user usuario -- bash -c \
 ```powershell
 scp termux/*.sh moto-host:
 scp termux/boot/*.sh moto-host:.termux/boot/
-Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API|VOZ)=' | ForEach-Object Line |
+Select-String config\miniserver.env -Pattern '^MINISERVER_(IP|USER|TUNNEL|API|VOZ|(SSH|SHELL|API|VOZ)_PORT)=' | ForEach-Object Line |
     ssh moto-host "tr -d '\r' > ~/miniserver.env"
 ssh moto-host 'chmod 600 ~/miniserver.env; chmod 700 ~/*.sh ~/.termux/boot/*.sh'
 ```
 
-O celular só precisa dessas cinco linhas da configuração; a chave e o caminho do `adb` ficam no PC.
+O celular só precisa dessas linhas da configuração. A chave, o caminho do `adb` e a porta dele ficam no PC.
 
 Se a execução de scripts estiver bloqueada no PowerShell, libere só na janela atual e defina a senha do Web Shell:
 
@@ -129,7 +131,7 @@ Com o cabo USB conectado:
 .\pc\religar-moto-server.ps1
 ```
 
-A última linha deve ser `OK: servidor no ar em 192.0.2.10:8022`.
+A última linha deve ser `OK: servidor no ar em 192.0.2.10:PORTA_SSH`.
 
 ## 8. Recuperação pelo próprio celular
 
