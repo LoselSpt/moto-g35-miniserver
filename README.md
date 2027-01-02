@@ -394,6 +394,6 @@ Distribuído sob a licença [MIT](LICENSE).
 ## Autor
 
 **João Vitor Santos de Souza**  
-Desenvolvedor back-end · Java 17, Spring Boot 3, Python, SQL e Docker
+Desenvolvedor back-end · Java, Python, SQL, Docker e afins
 
 [LinkedIn](https://www.linkedin.com/in/joaovitorss19/) · [Portfólio](https://www.portifoliolosel.dev/) · [GitHub](https://github.com/LoselSpt)
